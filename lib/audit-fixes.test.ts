@@ -80,7 +80,7 @@ function makeKingdom(
     population: 24,
     research: {
       ...base.research,
-      unlocked: ['agriculture', 'masonry', 'forestry', 'mining', 'metallurgy', 'trade', 'military'],
+      unlocked: ['agriculture', 'masonry', 'construction', 'mining', 'metallurgy', 'trade', 'military'],
     },
     resources: {
       wood: 80,
@@ -460,7 +460,7 @@ test('Repro 4.1: TurnAdvanceResult expõe chaves exatas de construção, upgrade
   state = built.nextState;
 
   const adv = advanceKingdomTurn(state, HEX_ASSETS);
-  assert.ok(adv.completedBuildingKeys.includes('1,0'));
+  assert.ok(adv.completedBuildingKeys?.includes('1,0'));
 });
 
 // 5.4 dirt-lumber floresta esgotada não recebe perfil de folhagem sazonal de floresta viva

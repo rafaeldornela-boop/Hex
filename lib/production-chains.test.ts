@@ -84,11 +84,11 @@ function makeKingdom(
       unlocked: [
         'agriculture',
         'masonry',
-        'forestry',
+        'construction',
         'mining',
         'metallurgy',
         'trade',
-        'sailing',
+        'maritime_empire',
       ],
     },
     resources: {
