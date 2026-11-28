@@ -79,6 +79,23 @@ export const BUILDING_CATALOG: Record<string, BuildingDefinition> = {
     requiredTech: 'engineering',
     canRecruitUnits: true,
   },
+  'building-townhall': {
+    assetName: 'building-townhall',
+    labelPt: 'Prefeitura',
+    role: 'capital',
+    summaryPt: 'Centro administrativo · +6 Pop · +40 Armazém · +8 Ouro · +2 Ciência · +3 Cap. Território',
+    buildCost: { gold: 220, wood: 35, stone: 25, food: 0, ore: 0, metal: 0 },
+    buildTimeTurns: 2,
+    maintenanceGold: 2,
+    workersRequired: 0,
+    housingCapacity: 6,
+    storageBonus: 40,
+    defenseBonus: 4,
+    production: { gold: 8, wood: 0, stone: 0, food: 0, ore: 0, metal: 0, science: 2 },
+    allowedTerrains: ['plains', 'fertile'],
+    requiredTech: null,
+    canRecruitUnits: false,
+  },
   'building-cabin': {
     assetName: 'building-cabin',
     labelPt: 'Cabana',
@@ -470,6 +487,7 @@ export function getBuildingDefinition(assetName: string): BuildingDefinition {
  * Curated strategy building palette order so key buildings appear first in the UI.
  */
 export const STRATEGY_PALETTE_ORDER: readonly string[] = [
+  'building-townhall',
   'building-house',
   'building-cabin',
   'building-farm',

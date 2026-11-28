@@ -172,6 +172,7 @@ export interface TerritorialCapacitySummary {
 
 const INFRASTRUCTURE_CAPACITY_BONUS: Record<string, number> = {
   'building-castle': 3,
+  'building-townhall': 3,
   'building-village': 2,
   'unit-mansion': 2,
   'building-tower': 1,
@@ -182,6 +183,7 @@ const INFRASTRUCTURE_CAPACITY_BONUS: Record<string, number> = {
 
 const ANCHOR_BUILDING_ASSETS = new Set<string>([
   'building-castle',
+  'building-townhall',
   'building-village',
   'unit-mansion',
   'building-tower',
@@ -348,6 +350,7 @@ function getBuildingInfluenceProfile(
 ): { power: number; decay: number } | null {
   if (!assetName) return null;
   if (assetName === 'building-castle') return { power: 9, decay: 2.5 };
+  if (assetName === 'building-townhall') return { power: 8, decay: 2 };
   if (
     assetName === 'building-village' ||
     assetName === 'unit-mansion' ||

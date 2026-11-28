@@ -423,6 +423,7 @@ export function computeBuildingLocationEfficiency(
     case 'building-market':
     case 'building-port': {
       const housingAssets = new Set([
+        'building-townhall',
         'building-house',
         'building-cabin',
         'building-village',
@@ -1743,6 +1744,7 @@ export function computeTurnEconomyBreakdown(params: {
       };
     } else if (
       item.assetName === 'building-castle' ||
+      item.assetName === 'building-townhall' ||
       item.assetName === 'unit-mansion'
     ) {
       housingDemandByKey[item.key] = {
@@ -1903,7 +1905,7 @@ export function computeTurnEconomyBreakdown(params: {
     if (workersRequired > 0 && workersAssigned === 0) {
       status = 'idle';
       statusLabelPt = 'Parado';
-      reasonPt = `Sem trabalhadores (0/${workersRequired}): construa Casas`;
+      reasonPt = `Sem trabalhadores (0/${workersRequired}): construa Vilas`;
     } else if (reqOreInput > 0 && inputRatio <= 0.01) {
       status = 'idle';
       statusLabelPt = 'Parado';

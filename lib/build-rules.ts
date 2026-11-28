@@ -168,6 +168,22 @@ export function validateBuildCandidateOnHex(params: {
     };
   }
 
+  if (asset.name === 'building-townhall') {
+    const alreadyHasTownHall = Object.values(worldState.hexes).some(
+      (t) => t.owner === 'player' && assets[t.structureIndex]?.name === 'building-townhall'
+    );
+    if (alreadyHasTownHall) {
+      return {
+        allowed: false,
+        reasonPt: 'O reino já possui uma Prefeitura (sede administrativa única).',
+        workerWarningPt: null,
+        definition: bDef,
+        effectiveCost: null,
+        terrain,
+      };
+    }
+  }
+
   const neighbors = getHexNeighbors(worldState, q, r, assets);
   if (
     (asset.name === 'building-watermill' || asset.name === 'building-dock') &&
@@ -204,7 +220,7 @@ export function validateBuildCandidateOnHex(params: {
 
   const workerWarningPt =
     bDef.workersRequired > 0 && availableWorkers < bDef.workersRequired
-      ? `Faltam trabalhadores (${availableWorkers}/${bDef.workersRequired}): operará parcial ou parada até construir Casas.`
+      ? `Faltam trabalhadores (${availableWorkers}/${bDef.workersRequired}): operará parcial ou parada até construir Vilas.`
       : null;
 
   const effectiveCost = computeEffectiveBuildCost(asset.name, unlockedTechs);
@@ -295,12 +311,17 @@ export function evaluateHexBuildOptions(params: {
   const options: ContextualBuildOption[] = [];
   let workerShortCount = 0;
 
+  const hasPlayerTownHall = Object.values(worldState.hexes).some(
+    (t) => t.owner === 'player' && assets[t.structureIndex]?.name === 'building-townhall'
+  );
+
   for (const assetName of STRATEGY_PALETTE_ORDER) {
     const assetIndex = indexByName.get(assetName);
     if (assetIndex === undefined) continue;
     const bDef = BUILDING_CATALOG[assetName];
     if (!bDef) continue;
 
+    if (assetName === 'building-townhall' && hasPlayerTownHall) continue;
     if (!isBuildingAllowedOnTerrain(assetName, terrainInfo.terrainType)) continue;
     if (bDef.requiredTech && !unlockedTechs.includes(bDef.requiredTech)) continue;
     if ((assetName === 'building-watermill' || assetName === 'building-dock') && !hasAdjacentWater) {
@@ -346,7 +367,7 @@ export function evaluateHexBuildOptions(params: {
   if (options.length === 0) {
     hintPt = 'Nenhuma estrutura compatível desbloqueada para este terreno.';
   } else if (workerShortCount > 0) {
-    hintPt = 'Algumas obras precisam de mais moradores: construa Casas para operar a 100%.';
+    hintPt = 'Algumas obras precisam de mais moradores: construa Vilas para operar a 100%.';
   }
 
   return {

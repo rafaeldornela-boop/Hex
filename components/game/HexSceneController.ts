@@ -136,6 +136,7 @@ const _targetColorTmp = new THREE.Color();
 
 const NIGHT_LANTERN_BUILDING_ASSETS = new Set([
   'building-castle',
+  'building-townhall',
   'building-house',
   'building-cabin',
   'building-village',
@@ -2196,7 +2197,11 @@ export class HexSceneController {
     const existingPromise = this.loadingPromises.get(assetName);
     if (existingPromise) return existingPromise;
 
-    const url = withBasePath(`/godot-assets/models/${assetName}.glb`);
+    const assetEntry = HEX_ASSETS.find((a) => a.name === assetName);
+    const glbFile = assetEntry?.modelPath
+      ? (assetEntry.modelPath.split('/').pop() ?? `${assetName}.glb`)
+      : `${assetName}.glb`;
+    const url = withBasePath(`/godot-assets/models/${glbFile}`);
     const promise = new Promise<THREE.Group>((resolve, reject) => {
       this.gltfLoader.load(
         url,
@@ -5083,6 +5088,7 @@ export class HexSceneController {
     const smokeAssets = new Set([
       'building-house',
       'building-village',
+      'building-townhall',
       'unit-mansion',
       'building-castle',
       'building-smelter',
@@ -5092,6 +5098,7 @@ export class HexSceneController {
     const lanternAssets = new Set([
       'building-house',
       'building-village',
+      'building-townhall',
       'unit-mansion',
       'building-castle',
       'building-market',
@@ -5101,6 +5108,7 @@ export class HexSceneController {
     ]);
     const bannerAssets = new Set([
       'building-castle',
+      'building-townhall',
       'building-tower',
       'building-archery',
       'unit-wall-tower',

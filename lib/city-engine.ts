@@ -70,6 +70,7 @@ export const CITY_STAGE_META: Record<
 };
 
 export const CITY_FOUNDING_ASSETS = new Set<string>([
+  'building-townhall',
   'building-village',
   'unit-mansion',
   'building-castle',

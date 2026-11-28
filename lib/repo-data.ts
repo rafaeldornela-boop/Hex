@@ -512,6 +512,13 @@ export const HEX_ASSETS: HexAssetEntry[] = [
     "category": "water",
     "modelPath": "res://models/Hexagons/water.glb",
     "price": 0
+  },
+  {
+    "file": "building-townhall.tres",
+    "name": "building-townhall",
+    "category": "building",
+    "modelPath": "res://models/Hexagons/unit-house.glb",
+    "price": 0
   }
 ];
 

@@ -206,6 +206,7 @@ function makeCost(partial: Partial<ResourceCost>): ResourceCost {
 
 const AGRO_ASSETS = ['building-farm', 'building-mill', 'building-sheep', 'building-watermill'];
 const RESIDENTIAL_ASSETS = [
+  'building-townhall',
   'building-cabin',
   'building-house',
   'building-village',
@@ -828,6 +829,12 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     res_plaza: [0.0, -0.32],
     castle_royal_archive: [0.32, -0.14],
     mil_armory: [-0.36, -0.14],
+  },
+  'building-townhall': {
+    res_extension: [0.3, -0.05],
+    res_well: [-0.3, 0.05],
+    res_lighting: [0.22, 0.22],
+    res_plaza: [-0.22, -0.22],
   },
   'building-wizard-tower': {
     acad_library: [-0.34, 0.0],

@@ -295,11 +295,11 @@ export function evaluatePopulationDynamics(params: {
         ? 'Alerta de alimento: margem de reserva ativa antes de perda populacional'
         : 'Escassez contínua de alimento: produtividade caiu e população recua';
   } else if (workerShortage) {
-    efficiencyReasonPt = `Faltam trabalhadores (${params.workerAllocation.buildingWorkersAssigned}/${params.workerAllocation.buildingWorkersRequired}): construa Casas`;
+    efficiencyReasonPt = `Faltam trabalhadores (${params.workerAllocation.buildingWorkersAssigned}/${params.workerAllocation.buildingWorkersRequired}): construa Vilas`;
   } else if (effectEffPenalty > 0) {
     efficiencyReasonPt = 'Evento ativo reduz produtividade temporariamente';
   } else if (safePop >= safeCap) {
-    efficiencyReasonPt = 'Moradias lotadas: construa Casas para crescer mais';
+    efficiencyReasonPt = 'Moradias lotadas: construa Vilas para crescer mais';
   }
 
   return {

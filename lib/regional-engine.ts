@@ -194,6 +194,7 @@ const AGRI_BUILDINGS = new Set([
 const MINING_BUILDINGS = new Set(['building-mine', 'building-smelter']);
 const FOREST_BUILDINGS = new Set(['dirt-lumber']);
 const HOUSING_BUILDINGS = new Set([
+  'building-townhall',
   'building-house',
   'building-cabin',
   'building-village',
