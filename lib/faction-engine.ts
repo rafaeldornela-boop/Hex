@@ -187,7 +187,7 @@ export function seedRivalFactionTilesAndUnits(
     // Liga de Safira (Northwest)
     { q: -4, r: 4, owner: 'azure_league', asset: 'building-castle' },
     { q: -4, r: 3, owner: 'azure_league', asset: 'building-market' },
-    { q: -3, r: 4, owner: 'azure_league', asset: 'building-house' },
+    { q: -3, r: 4, owner: 'azure_league', asset: 'building-village' },
     { q: -5, r: 4, owner: 'azure_league', asset: 'building-farm' },
   ];
 

@@ -457,9 +457,9 @@ interface StarterTileBlueprint {
 
 const STARTER_ISLAND_BLUEPRINT: StarterTileBlueprint[] = [
   // Center landmark & town square
-  { q: 0, r: 0, name: 'building-castle', orientation: 90 },
+  { q: 0, r: 0, name: 'building-townhall', orientation: 90 },
   { q: 1, r: 0, name: 'building-market', orientation: 150 },
-  { q: -1, r: 0, name: 'building-house', orientation: 90 },
+  { q: -1, r: 0, name: 'building-village', orientation: 90 },
   { q: 0, r: 1, name: 'building-village', orientation: 210 },
   { q: 0, r: -1, name: 'path-straight', orientation: 90 },
   { q: 1, r: -1, name: 'building-mill', orientation: 90 },

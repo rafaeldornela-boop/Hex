@@ -107,7 +107,7 @@ const STORAGE_KEY = 'hexagon_world_saved_map_v1';
 
 const DEFAULT_HOUSE_INDEX = Math.max(
   0,
-  HEX_ASSETS.findIndex((a) => a.name === 'building-house')
+  HEX_ASSETS.findIndex((a) => a.name === 'building-village')
 );
 
 const CONSTRUCTIBLE_INDEXES: number[] = STRATEGY_PALETTE_ORDER.map((name) =>

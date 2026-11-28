@@ -797,10 +797,10 @@ export function generateProceduralKingdomWorld(
     return placedCoords;
   };
 
-  // 8. Stamp 7-hex Player Core (matches starter economy identically + 1 free owned hex!)
-  applyOwnedHub(playerCapital, 'player', 'building-castle', [
+  // 8. Stamp 7-hex Player Core (Prefeitura + Vilas + core economy + 1 free owned hex!)
+  applyOwnedHub(playerCapital, 'player', 'building-townhall', [
     { asset: 'building-market', terrainType: 'plains', orientation: 150 },
-    { asset: 'building-house', terrainType: 'plains', orientation: 90 },
+    { asset: 'building-village', terrainType: 'plains', orientation: 90 },
     { asset: 'building-village', terrainType: 'plains', orientation: 210 },
     { asset: 'building-farm', terrainType: 'fertile', orientation: 90 },
     { asset: 'building-mill', terrainType: 'plains', orientation: 90 },
@@ -867,7 +867,7 @@ export function generateProceduralKingdomWorld(
   const azureSite = pickRivalSite([ironSite], false);
   const azureCoords = applyOwnedHub(azureSite, 'azure_league', 'building-castle', [
     { asset: 'building-market', terrainType: 'plains' },
-    { asset: 'building-house', terrainType: 'plains' },
+    { asset: 'building-village', terrainType: 'plains' },
     { asset: 'building-farm', terrainType: 'fertile' },
   ]);
 

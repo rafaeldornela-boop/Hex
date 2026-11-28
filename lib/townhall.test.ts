@@ -7,7 +7,7 @@ import {
   getBuildingDefinition,
 } from './buildings-catalog';
 import { evaluateHexBuildOptions } from './build-rules';
-import { hexKey } from './hex-engine';
+import { hexKey, createStarterWorldState } from './hex-engine';
 import {
   advanceKingdomTurn,
   buildInKingdom,
@@ -44,23 +44,50 @@ test('Prefeitura (building-townhall) is registered distinctly from Castelo Real 
   assert.equal(BUILDING_CATALOG['building-village'].role, 'housing');
 });
 
+test('new game starts with Prefeitura + Vila and not with Castelo or legacy Casa', () => {
+  const starterWorld = createStarterWorldState(HEX_ASSETS);
+  assert.equal(HEX_ASSETS[starterWorld.hexes[hexKey(0, 0)].structureIndex]?.name, 'building-townhall');
+  assert.equal(HEX_ASSETS[starterWorld.hexes[hexKey(-1, 0)].structureIndex]?.name, 'building-village');
+  assert.equal(HEX_ASSETS[starterWorld.hexes[hexKey(0, 1)].structureIndex]?.name, 'building-village');
+  const starterWorldAssets = Object.values(starterWorld.hexes).map(
+    (t) => HEX_ASSETS[t.structureIndex]?.name
+  );
+  assert.equal(starterWorldAssets.includes('building-house'), false);
+  assert.equal(starterWorldAssets.includes('building-castle'), false);
+
+  const starterKingdom = createStarterKingdomState(HEX_ASSETS, 42026);
+  const capital = starterKingdom.playerCapital ?? { q: 0, r: 0 };
+  const playerTiles = Object.values(starterKingdom.worldState.hexes).filter(
+    (t) => t.owner === 'player'
+  );
+  const playerAssets = playerTiles.map((t) => HEX_ASSETS[t.structureIndex]?.name);
+  assert.equal(
+    HEX_ASSETS[starterKingdom.worldState.hexes[hexKey(capital.q, capital.r)].structureIndex]?.name,
+    'building-townhall'
+  );
+  assert.ok(playerAssets.includes('building-village'));
+  assert.equal(playerAssets.includes('building-house'), false);
+  assert.equal(playerAssets.includes('building-castle'), false);
+});
+
 test('Prefeitura can be built without Castelo, enforces single administrative seat, and persists on save/load', () => {
   let state = createStarterKingdomState(HEX_ASSETS, 42026);
   const capital = state.playerCapital ?? { q: 0, r: 0 };
+
+  // Demolish starter Prefeitura so we can test building it fresh without any Castelo in the kingdom
+  const demStarter = demolishInKingdom(state, capital.q, capital.r, HEX_ASSETS);
+  assert.equal(demStarter.removed, true);
+  state = demStarter.nextState;
 
   // Find a free owned plains/fertile hex around player capital
   const freeTile = Object.values(state.worldState.hexes).find(
     (t) =>
       t.owner === 'player' &&
+      (t.q !== capital.q || t.r !== capital.r) &&
       (t.terrainType === 'plains' || t.terrainType === 'fertile') &&
       HEX_ASSETS[t.structureIndex]?.name === 'grass'
   );
   assert.ok(freeTile, 'Starter kingdom should have a free owned plains/fertile hex');
-
-  // Remove Castelo Real to verify Prefeitura does NOT depend on Castelo to exist or function
-  const demCastle = demolishInKingdom(state, capital.q, capital.r, HEX_ASSETS);
-  assert.equal(demCastle.removed, true);
-  state = demCastle.nextState;
 
   // Contextual build options should include Prefeitura
   const econBefore = getKingdomEconomy(state, HEX_ASSETS);
@@ -97,14 +124,7 @@ test('Prefeitura can be built without Castelo, enforces single administrative se
   assert.equal(overlap.built, false);
 
   // Cannot build a second Prefeitura on another free hex (even while first is under construction)
-  const secondFree = Object.values(state.worldState.hexes).find(
-    (t) =>
-      t.owner === 'player' &&
-      (t.q !== freeTile.q || t.r !== freeTile.r) &&
-      (t.terrainType === 'plains' || t.terrainType === 'fertile') &&
-      HEX_ASSETS[t.structureIndex]?.name === 'grass'
-  );
-  assert.ok(secondFree, 'Should have another free owned hex after demolishing castle');
+  const secondFree = capital;
 
   const secondAttempt = buildInKingdom(
     state,

@@ -96,7 +96,7 @@ test('createStarterKingdomState seeds 32x32 world, player core, 2 rival factions
   assert.ok(state.factions[0].resources.wood > 0);
 
   const econ = getKingdomEconomy(state, HEX_ASSETS);
-  assert.equal(econ.population.capacity, 28);
+  assert.equal(econ.population.capacity, 30);
   assert.equal(econ.population.usedWorkers, 6);
   assert.equal(econ.population.availableWorkers, 12);
   assert.ok(econ.goldNet > 0);
@@ -105,8 +105,8 @@ test('createStarterKingdomState seeds 32x32 world, player core, 2 rival factions
 
   const capSummary = getKingdomTerritoryCapacity(state, HEX_ASSETS);
   assert.equal(capSummary.controlled, 7);
-  assert.equal(capSummary.capacity, 15);
-  assert.equal(capSummary.remaining, 8);
+  assert.equal(capSummary.capacity, 17);
+  assert.equal(capSummary.remaining, 10);
   assert.equal(capSummary.maxAnchorReach, 2);
 
   const prog = getKingdomProgression(state, HEX_ASSETS);
@@ -359,9 +359,15 @@ test('military recruitment, movement, and combat capture of enemy territory', ()
     },
   };
 
-  const cap = state.playerCapital!;
-  const rec = recruitUnitInKingdom(state, cap.q, cap.r, 'knight', HEX_ASSETS);
-  assert.equal(rec.recruited, true);
+  const recruitSite = getFreeOwnedCoord(state);
+  const builtBarracks = buildInKingdom(state, recruitSite.q, recruitSite.r, idxOf('building-archery'), 90, HEX_ASSETS);
+  assert.equal(builtBarracks.built, true, builtBarracks.messagePt ?? undefined);
+  state = builtBarracks.nextState;
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
+
+  const rec = recruitUnitInKingdom(state, recruitSite.q, recruitSite.r, 'knight', HEX_ASSETS);
+  assert.equal(rec.recruited, true, rec.messagePt ?? undefined);
   state = rec.nextState;
   assert.equal(state.units.filter((u) => u.owner === 'player').length, 1);
 
@@ -395,7 +401,7 @@ test('military recruitment, movement, and combat capture of enemy territory', ()
     throw new Error('Expected reachable enemy territory on land');
   };
 
-  let prev = cap;
+  let prev = recruitSite;
   const firstHop = findStepTowardEnemy(state, prev);
   const step1 = commandUnitInKingdom(state, prev, firstHop.step, HEX_ASSETS);
   assert.equal(step1.acted, true);
