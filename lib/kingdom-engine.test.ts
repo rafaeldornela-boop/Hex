@@ -298,9 +298,9 @@ test('research progression, multi-turn event effects, trade market, and rival AI
 
   // Turn 2, Turn 3 & Turn 4: University finishes on T4. The drought event is attached
   // explicitly here because the campaign weather/season gates are not met.
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T2 (uni 2t left)
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T3 (uni 1t left)
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T4 (uni completes)
+  state = advanceKingdomTurn(state, HEX_ASSETS, { autonomousAiEnabled: true }).nextState; // T2 (uni 2t left)
+  state = advanceKingdomTurn(state, HEX_ASSETS, { autonomousAiEnabled: true }).nextState; // T3 (uni 1t left)
+  state = advanceKingdomTurn(state, HEX_ASSETS, { autonomousAiEnabled: true }).nextState; // T4 (uni completes)
   assert.equal(state.turn, 4);
   const droughtDefinition = listEventDefinitions().find(
     (event) => event.id === 'drought_early_warning'
@@ -318,7 +318,7 @@ test('research progression, multi-turn event effects, trade market, and rival AI
   assert.ok(econDuringDrought.foodProduced < econBeforeDrought.foodProduced);
 
   // Turn 4: University now contributes +6 Science -> Mining (15) unlocks! Effect ticks down to 2 turns.
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
+  state = advanceKingdomTurn(state, HEX_ASSETS, { autonomousAiEnabled: true }).nextState;
   assert.ok(state.research.unlocked.includes('mining'), 'Mining unlocks once University is complete');
   assert.equal(state.activeEffects[0].turnsRemaining, 2);
 
@@ -419,7 +419,7 @@ test('military recruitment, movement, and combat capture of enemy territory', ()
     if (state.activeEvent) {
       state = resolveKingdomEvent(state, state.activeEvent.choices[0]!.id, HEX_ASSETS).nextState;
     }
-    state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
+    state = advanceKingdomTurn(state, HEX_ASSETS, { autonomousAiEnabled: true }).nextState;
     const unitNow = state.units.find((u) => u.owner === 'player');
     assert.ok(unitNow, 'Player knight should still be active');
     prev = { q: unitNow.q, r: unitNow.r };

@@ -6,7 +6,12 @@ import { hexKey, type AxialCoord, type HexOwner, type HexWorldState, type Placed
 import type { RoadConnectivitySummary, RoadMap } from './road-engine';
 import { getHexTerrainAndResource, getTerrainDefenseBonus } from './terrain-engine';
 import { AXIAL_DIRECTIONS, axialDistance } from './territory-engine';
-import { getTechModifiers, type TechId } from './tech-engine';
+import {
+  getTechModifiers,
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
+  type TechId,
+} from './tech-engine';
 
 export type UnitType = 'infantry' | 'archer' | 'knight' | 'warship';
 export type UnitSupplyStatus = 'supplied' | 'strained' | 'unsupplied';
@@ -89,13 +94,22 @@ export interface FortificationReport {
   q: number;
   r: number;
   isFortifiedStructure: boolean;
+  roleLabelPt?: string;
   structuralDefense: number;
   moduleDefense: number;
+  positionalBonus?: number;
   neighborBastionAura: number;
   garrisonUnitBonus: number;
   archerSupportBonus: number;
   damagePenalty: number;
   totalDefenseScore: number;
+  visionRange?: number;
+  supplyHubReach?: number;
+  upkeepDiscountPct?: number;
+  siegeMitigationPct?: number;
+  isConnectedByRoad?: boolean;
+  isBorderFrontier?: boolean;
+  tacticalSummaryPt?: string;
   notesPt: string[];
 }
 
@@ -140,8 +154,28 @@ export const FORTIFICATION_ASSETS = new Set<string>([
   'building-walls',
 ]);
 
+export const DEFENSIVE_ROLE_ASSETS = new Set<string>([
+  'building-castle',
+  'unit-wall-tower',
+  'building-tower',
+  'building-archery',
+  'building-wall',
+  'building-walls',
+  'building-townhall',
+]);
+
+const SETTLEMENT_COVER_TARGETS = new Set<string>([
+  'building-house',
+  'building-village',
+  'unit-mansion',
+  'building-townhall',
+  'building-castle',
+  'building-cabin',
+]);
+
 const SUPPLY_HUB_ASSETS = new Set<string>([
   'building-castle',
+  'building-townhall',
   'building-village',
   'unit-mansion',
   'building-archery',
@@ -152,6 +186,96 @@ const SUPPLY_HUB_ASSETS = new Set<string>([
 ]);
 
 const MARITIME_SUPPLY_ASSETS = new Set<string>(['building-port', 'building-dock']);
+
+export function getDefensiveStructureRoleLabel(assetName: string): string | null {
+  switch (assetName) {
+    case 'building-tower':
+      return 'Vigilância e Alerta Antecipado';
+    case 'building-wall':
+      return 'Perímetro Inicial de Povoado';
+    case 'building-walls':
+      return 'Fortificação Pesada de Passagem';
+    case 'unit-wall-tower':
+      return 'Fortaleza de Bastião e Guarnição';
+    case 'building-archery':
+      return 'Recrutamento, Organização e Suprimento';
+    case 'building-castle':
+      return 'Cidadela Soberana e Comando';
+    case 'building-townhall':
+      return 'Defesa Cívica e Administração Territorial';
+    default:
+      return null;
+  }
+}
+
+export function getStructureObservationRange(params: {
+  tile: PlacedHex;
+  assetName: string;
+  unlockedTechs?: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
+}): number {
+  const { tile, assetName, unlockedTechs = [], chosenDoctrines } = params;
+  const lv = getBuildingLevel(tile);
+  const mods = getInstalledModules(tile);
+  const terrain = getHexTerrainAndResource(tile.q, tile.r, tile).terrainType;
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
+
+  if (assetName === 'building-tower') {
+    return (
+      1 +
+      lv +
+      (terrain === 'mountain' ? 1 : 0) +
+      (mods.includes('mil_beacon') ? 1 : 0) +
+      techMods.watchtowerRangeBonus
+    );
+  }
+  if (assetName === 'unit-wall-tower' || assetName === 'building-castle') {
+    return (
+      2 +
+      (lv >= 2 ? 1 : 0) +
+      (terrain === 'mountain' ? 1 : 0) +
+      (mods.includes('mil_beacon') ? 1 : 0) +
+      techMods.watchtowerRangeBonus
+    );
+  }
+  if (assetName === 'building-wizard-tower' && mods.includes('acad_observatory')) {
+    return 3 + (lv >= 3 ? 1 : 0);
+  }
+  if (mods.includes('mil_beacon') || mods.includes('port_lighthouse')) {
+    return 3;
+  }
+  return 0;
+}
+
+export function computeMilitaryUpkeepDiscountPct(params: {
+  worldState: HexWorldState;
+  assets: HexAssetEntry[];
+  owner: HexOwner;
+  underConstructionKeys?: Set<string>;
+}): number {
+  const { worldState, assets, owner, underConstructionKeys } = params;
+  let bestBarracksDiscount = 0;
+  let armoryDiscount = 0;
+
+  for (const tile of Object.values(worldState.hexes)) {
+    if (tile.owner !== owner) continue;
+    const key = hexKey(tile.q, tile.r);
+    if (underConstructionKeys?.has(key)) continue;
+    const assetName = assets[tile.structureIndex]?.name ?? '';
+    const lv = getBuildingLevel(tile);
+    const mods = getInstalledModules(tile);
+
+    if (assetName === 'building-archery') {
+      const disc = lv >= 3 ? 20 : lv === 2 ? 14 : 8;
+      if (disc > bestBarracksDiscount) bestBarracksDiscount = disc;
+    }
+    if (mods.includes('mil_armory')) {
+      armoryDiscount = Math.min(15, armoryDiscount + 6);
+    }
+  }
+
+  return Math.min(35, bestBarracksDiscount + armoryDiscount);
+}
 
 export const UNIT_CATALOG: Record<UnitType, UnitDefinition> = {
   infantry: {
@@ -354,6 +478,7 @@ export function evaluateUnitSupply(params: {
   worldState: HexWorldState;
   assets: HexAssetEntry[];
   unlockedTechs?: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   roads?: RoadMap;
   connectivity?: RoadConnectivitySummary;
   underConstructionKeys?: Set<string>;
@@ -366,6 +491,7 @@ export function evaluateUnitSupply(params: {
     worldState,
     assets,
     unlockedTechs = [],
+    chosenDoctrines,
     roads = {},
     connectivity,
     underConstructionKeys,
@@ -378,10 +504,12 @@ export function evaluateUnitSupply(params: {
     owner === unit.owner || (owner ? alliedOwners?.has(owner) ?? false : false);
 
   const uDef = UNIT_CATALOG[unit.type];
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const baseReach =
     (uDef.navalOnly ? 4 : 4) +
     (unlockedTechs.includes('construction') ? 1 : 0) +
     (unlockedTechs.includes('engineering') ? 1 : 0) +
+    techMods.supplyReachBonus +
     (uDef.navalOnly && unlockedTechs.includes('trade') ? 1 : 0);
 
   const hubCoords: AxialCoord[] = [];
@@ -412,7 +540,12 @@ export function evaluateUnitSupply(params: {
       bestHubDist = d;
     }
 
-    if (d <= 2) {
+    const lv = getBuildingLevel(tile);
+    if ((assetName === 'building-archery' || assetName === 'unit-wall-tower') && lv >= 2 && d <= baseReach + 2) {
+      extraModuleRange = Math.max(extraModuleRange, lv >= 3 ? 2 : 1);
+    }
+
+    if (d <= 3) {
       const mods = getInstalledModules(tile);
       if (mods.includes('mil_armory') || mods.includes('mil_beacon') || mods.includes('port_lighthouse')) {
         extraModuleRange = Math.max(extraModuleRange, 1);
@@ -520,6 +653,7 @@ export function evaluateFactionLogistics(params: {
   assets: HexAssetEntry[];
   owner: HexOwner;
   unlockedTechs?: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   roads?: RoadMap;
   connectivity?: RoadConnectivitySummary;
   underConstructionKeys?: Set<string>;
@@ -540,6 +674,7 @@ export function evaluateFactionLogistics(params: {
       worldState: params.worldState,
       assets: params.assets,
       unlockedTechs: params.unlockedTechs,
+      chosenDoctrines: params.chosenDoctrines,
       roads: params.roads,
       connectivity: params.connectivity,
       underConstructionKeys: params.underConstructionKeys,
@@ -562,10 +697,12 @@ export function evaluateFactionLogistics(params: {
           ((suppliedCount * 100 + strainedCount * 68 + unsuppliedCount * 30) / totalUnits)
         );
   const unlockedTechs = params.unlockedTechs ?? [];
+  const techMods = getTechModifiers(unlockedTechs, params.chosenDoctrines);
   const supplyReachHexes =
     4 +
     (unlockedTechs.includes('construction') ? 1 : 0) +
-    (unlockedTechs.includes('engineering') ? 1 : 0);
+    (unlockedTechs.includes('engineering') ? 1 : 0) +
+    techMods.supplyReachBonus;
 
   let summaryPt = 'Linhas logísticas estáveis.';
   if (totalUnits === 0) {
@@ -599,6 +736,10 @@ export function applySupplyConsequencesToUnits(params: {
   worldState: HexWorldState;
   assets: HexAssetEntry[];
   unlockedTechsByOwner: Partial<Record<HexOwner, TechId[]>>;
+  chosenDoctrinesByOwner?: Partial<
+    Record<HexOwner, Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>>
+  >;
+  ownersFilter?: Set<HexOwner>;
   roads?: RoadMap;
   connectivity?: RoadConnectivitySummary;
   underConstructionKeys?: Set<string>;
@@ -616,11 +757,15 @@ export function applySupplyConsequencesToUnits(params: {
   const updated = params.units
     .map((u) => {
       if (u.hp <= 0) return u;
+      if (params.ownersFilter && !params.ownersFilter.has(u.owner)) {
+        return u;
+      }
       const rep = evaluateUnitSupply({
         unit: u,
         worldState: params.worldState,
         assets: params.assets,
         unlockedTechs: params.unlockedTechsByOwner[u.owner] ?? [],
+        chosenDoctrines: params.chosenDoctrinesByOwner?.[u.owner],
         roads: params.roads,
         connectivity: params.connectivity,
         underConstructionKeys: params.underConstructionKeys,
@@ -661,6 +806,10 @@ export function computeNeighborFortificationBonus(
   damagedHexes?: Record<string, DamagedHexRecord>
 ): number {
   if (!owner || owner === 'neutral') return 0;
+  const centerTile = worldState.hexes[hexKey(q, r)];
+  const centerAsset = centerTile ? (assets[centerTile.structureIndex]?.name ?? '') : '';
+  const centerIsSettlement = SETTLEMENT_COVER_TARGETS.has(centerAsset);
+
   let bonus = 0;
   for (const dir of AXIAL_DIRECTIONS) {
     const nq = q + dir.q;
@@ -670,12 +819,29 @@ export function computeNeighborFortificationBonus(
     if (!nTile || nTile.owner !== owner) continue;
     if (underConstructionKeys?.has(nk)) continue;
     const nAsset = assets[nTile.structureIndex]?.name ?? '';
-    if (!FORTIFICATION_ASSETS.has(nAsset)) continue;
     const dmg = damagedHexes?.[nk];
     if (dmg && dmg.damagePct >= 50) continue;
-    bonus += 2;
+    const nLv = getBuildingLevel(nTile);
+    const nMods = getInstalledModules(nTile);
+
+    if (nAsset === 'unit-wall-tower') {
+      bonus += nLv >= 3 ? 4 : 3;
+    } else if (nAsset === 'building-castle') {
+      bonus += 3;
+    } else if (nAsset === 'building-wall') {
+      // Paliçada shines as perimeter protection for adjacent settlements
+      bonus += centerIsSettlement ? (nLv >= 2 ? 3 : 2) : 1;
+    } else if (nAsset === 'building-walls') {
+      bonus += nLv >= 3 ? 3 : 2;
+    } else if (nAsset === 'building-townhall') {
+      if (nMods.includes('townhall_admin_garrison') || nLv >= 3) {
+        bonus += 2;
+      }
+    } else if (FORTIFICATION_ASSETS.has(nAsset)) {
+      bonus += 2;
+    }
   }
-  return Math.min(4, bonus);
+  return Math.min(6, bonus);
 }
 
 export function evaluateHexFortification(params: {
@@ -685,6 +851,8 @@ export function evaluateHexFortification(params: {
   units: UnitEntity[];
   assets: HexAssetEntry[];
   defenderTechs?: TechId[];
+  defenderDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
+  roads?: RoadMap;
   underConstructionKeys?: Set<string>;
   damagedHexes?: Record<string, DamagedHexRecord>;
 }): FortificationReport {
@@ -695,6 +863,8 @@ export function evaluateHexFortification(params: {
     units,
     assets,
     defenderTechs = [],
+    defenderDoctrines,
+    roads,
     underConstructionKeys,
     damagedHexes,
   } = params;
@@ -704,25 +874,145 @@ export function evaluateHexFortification(params: {
   const assetName = tile ? (assets[tile.structureIndex]?.name ?? '') : '';
   const isCompleted = Boolean(tile && !underConstructionKeys?.has(key));
   const isFortifiedStructure = isCompleted && FORTIFICATION_ASSETS.has(assetName);
+  const roleLabelPt = isCompleted ? (getDefensiveStructureRoleLabel(assetName) ?? undefined) : undefined;
   const notesPt: string[] = [];
+
+  const defTechMods = getTechModifiers(defenderTechs, defenderDoctrines);
+  const isConnectedByRoad = Boolean(
+    roads?.[key] ||
+      AXIAL_DIRECTIONS.some((d) => Boolean(roads?.[hexKey(q + d.q, r + d.r)]))
+  );
+  const isBorderFrontier = Boolean(
+    tile &&
+      tile.owner &&
+      tile.owner !== 'neutral' &&
+      AXIAL_DIRECTIONS.some((d) => {
+        const nt = worldState.hexes[hexKey(q + d.q, r + d.r)];
+        return !nt || nt.owner !== tile.owner;
+      })
+  );
 
   let structuralDefense = 0;
   let moduleDefense = 0;
-  let mountainTowerBonus = 0;
+  let positionalBonus = 0;
   let bridgeExposurePenalty = 0;
+  let visionRange = 0;
+  let supplyHubReach = 0;
+  let upkeepDiscountPct = 0;
+  let siegeMitigationPct = Math.round(defTechMods.siegeDamageReduction * 100);
+
   if (tile && isCompleted) {
-    structuralDefense = getEffectiveBuildingStats(assetName, getBuildingLevel(tile)).defenseBonus;
-    moduleDefense = aggregateTileModuleEffects(assetName, getInstalledModules(tile)).defenseBonus;
+    const lv = getBuildingLevel(tile);
+    const mods = getInstalledModules(tile);
+    structuralDefense = getEffectiveBuildingStats(assetName, lv).defenseBonus;
+    moduleDefense = aggregateTileModuleEffects(assetName, mods).defenseBonus;
     if (structuralDefense > 0) notesPt.push(`Estrutura +${structuralDefense}`);
     if (moduleDefense > 0) notesPt.push(`Módulos +${moduleDefense}`);
+
+    if (isFortifiedStructure && defTechMods.fortificationDefenseBonus > 0) {
+      structuralDefense += defTechMods.fortificationDefenseBonus;
+      notesPt.push(`Muralhas de Fronteira +${defTechMods.fortificationDefenseBonus}`);
+    }
+
+    visionRange = getStructureObservationRange({
+      tile,
+      assetName,
+      unlockedTechs: defenderTechs,
+      chosenDoctrines: defenderDoctrines,
+    });
+
+    // Elevation & terrain synergy for watchtowers & bastions
     if (
       (assetName === 'building-tower' || assetName === 'unit-wall-tower') &&
       terrainInfo.terrainType === 'mountain'
     ) {
-      mountainTowerBonus = 3;
-      structuralDefense += mountainTowerBonus;
-      notesPt.push('Torre em montanha: altitude e alcance (+3)');
+      positionalBonus += 3;
+      notesPt.push('Altitude de montanha: alcance e defesa (+3)');
     }
+
+    // Paliçada: perimeter protection adjacent to settlements
+    if (assetName === 'building-wall') {
+      const adjSettlements = AXIAL_DIRECTIONS.filter((d) => {
+        const nk = hexKey(q + d.q, r + d.r);
+        const nt = worldState.hexes[nk];
+        if (!nt || nt.owner !== tile.owner || underConstructionKeys?.has(nk)) return false;
+        return SETTLEMENT_COVER_TARGETS.has(assets[nt.structureIndex]?.name ?? '');
+      }).length;
+      if (adjSettlements > 0) {
+        const cover = lv >= 2 ? 2 : 1;
+        positionalBonus += cover;
+        notesPt.push(`Perímetro de povoado (${adjSettlements} núcleo): +${cover} defesa`);
+      }
+      if (terrainInfo.terrainType === 'forest') {
+        positionalBonus += 1;
+        notesPt.push('Cobertura florestal (+1)');
+      }
+    }
+
+    // Muralha: structural choke-point fortification (roads, bridges, mountains, borders)
+    if (assetName === 'building-walls') {
+      const guardsBridgeOrChoke =
+        Boolean(roads?.[key]) ||
+        terrainInfo.terrainType === 'mountain' ||
+        AXIAL_DIRECTIONS.some((d) => {
+          const nk = hexKey(q + d.q, r + d.r);
+          const nt = worldState.hexes[nk];
+          const nAsset = nt ? (assets[nt.structureIndex]?.name ?? '') : '';
+          return nAsset === 'bridge' || Boolean(roads?.[nk]);
+        });
+      if (guardsBridgeOrChoke) {
+        const chokeBonus = lv >= 3 ? 3 : 2;
+        positionalBonus += chokeBonus;
+        notesPt.push(`Controle de passagem/estrada (+${chokeBonus})`);
+      }
+      siegeMitigationPct = Math.min(60, siegeMitigationPct + (lv >= 3 ? 40 : lv === 2 ? 30 : 20));
+    }
+
+    if (mods.includes('mil_gatehouse')) {
+      siegeMitigationPct = Math.min(65, siegeMitigationPct + 15);
+      if (isConnectedByRoad) {
+        positionalBonus += 1;
+        notesPt.push('Portão Fortificado em estrada (+1)');
+      }
+    }
+
+    // Quartel: recruitment, supply hub & unit upkeep organization
+    if (assetName === 'building-archery') {
+      upkeepDiscountPct = lv >= 3 ? 20 : lv === 2 ? 14 : 8;
+      supplyHubReach = 4 + (lv >= 3 ? 2 : lv === 2 ? 1 : 0) + defTechMods.supplyReachBonus;
+      notesPt.push(`Organização militar: -${upkeepDiscountPct}% manutenção de tropas`);
+      if (isConnectedByRoad) {
+        positionalBonus += 1;
+        notesPt.push('Suprimento viário conectado (+1)');
+      }
+    }
+
+    // Bastião de Ferro: stronghold & forward supply hub
+    if (assetName === 'unit-wall-tower') {
+      supplyHubReach = 4 + (lv >= 3 ? 2 : lv === 2 ? 1 : 0) + defTechMods.supplyReachBonus;
+      if (isBorderFrontier) {
+        positionalBonus += 2;
+        notesPt.push('Bastião de fronteira (+2)');
+      }
+      siegeMitigationPct = Math.min(60, siegeMitigationPct + (lv >= 3 ? 35 : 25));
+    }
+
+    // Castelo Real: sovereign command citadel
+    if (assetName === 'building-castle') {
+      supplyHubReach = 5 + defTechMods.supplyReachBonus;
+      siegeMitigationPct = Math.min(60, siegeMitigationPct + 30);
+    }
+
+    // Prefeitura: civic garrison & supply anchor
+    if (assetName === 'building-townhall') {
+      supplyHubReach = 4 + defTechMods.supplyReachBonus;
+      if (mods.includes('townhall_admin_garrison') || lv >= 2) {
+        const civicBonus = mods.includes('townhall_admin_garrison') ? 2 : 1;
+        positionalBonus += civicBonus;
+        notesPt.push(`Guarnição cívica municipal (+${civicBonus})`);
+      }
+    }
+
     if (assetName === 'bridge') {
       bridgeExposurePenalty = 2;
       notesPt.push('Ponte exposta: ponto vulnerável (-2)');
@@ -745,7 +1035,6 @@ export function evaluateHexFortification(params: {
   }
 
   const defender = getUnitAt(units, q, r);
-  const defTechMods = getTechModifiers(defenderTechs);
   const techBonus = defTechMods.militaryCombatBonus;
   if (defTechMods.defenseBonus > 0 && tile && tile.owner && tile.owner !== 'neutral') {
     structuralDefense += defTechMods.defenseBonus;
@@ -754,7 +1043,7 @@ export function evaluateHexFortification(params: {
   let garrisonUnitBonus = 0;
   if (defender) {
     const def = UNIT_CATALOG[defender.type];
-    const entrenchment = isFortifiedStructure ? 3 : 0;
+    const entrenchment = assetName === 'building-castle' ? 4 : isFortifiedStructure ? 3 : 0;
     garrisonUnitBonus =
       Math.round((def.defense + techBonus) * (defender.hp / defender.maxHp)) + entrenchment;
     notesPt.push(
@@ -792,6 +1081,7 @@ export function evaluateHexFortification(params: {
     baseMilitiaAndTerrain +
       structuralDefense +
       moduleDefense +
+      positionalBonus +
       neighborBastionAura +
       garrisonUnitBonus +
       archerSupportBonus -
@@ -799,18 +1089,36 @@ export function evaluateHexFortification(params: {
       damagePenalty
   );
 
+  const summaryParts: string[] = [];
+  if (roleLabelPt) summaryParts.push(roleLabelPt);
+  if (visionRange > 0) summaryParts.push(`Vigília ${visionRange} hex`);
+  if (supplyHubReach > 0) summaryParts.push(`Suprimento ${supplyHubReach} hex`);
+  if (upkeepDiscountPct > 0) summaryParts.push(`-${upkeepDiscountPct}% manut. tropas`);
+  if (siegeMitigationPct > 0 && isFortifiedStructure) {
+    summaryParts.push(`-${siegeMitigationPct}% dano cerco`);
+  }
+
   return {
     key,
     q,
     r,
     isFortifiedStructure,
+    ...(roleLabelPt ? { roleLabelPt } : {}),
     structuralDefense,
     moduleDefense,
+    positionalBonus,
     neighborBastionAura,
     garrisonUnitBonus,
     archerSupportBonus,
     damagePenalty,
     totalDefenseScore,
+    visionRange,
+    supplyHubReach,
+    upkeepDiscountPct,
+    siegeMitigationPct,
+    isConnectedByRoad,
+    isBorderFrontier,
+    ...(summaryParts.length > 0 ? { tacticalSummaryPt: summaryParts.join(' · ') } : {}),
     notesPt,
   };
 }
@@ -880,15 +1188,24 @@ export function computeFactionMilitaryPower(
   owner: HexOwner,
   unlockedTechs: TechId[],
   underConstructionKeys?: Set<string>,
-  damagedHexes?: Record<string, DamagedHexRecord>
+  damagedHexes?: Record<string, DamagedHexRecord>,
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>
 ): {
   attackPower: number;
   defensePower: number;
   unitCount: number;
   unitMaintenanceGold: number;
+  upkeepDiscountPct: number;
 } {
-  const techMods = getTechModifiers(unlockedTechs);
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const techBonus = techMods.militaryCombatBonus;
+  const upkeepDiscountPct = computeMilitaryUpkeepDiscountPct({
+    worldState,
+    assets,
+    owner,
+    underConstructionKeys,
+  });
+  const barracksUpkeepMult = Math.max(0.65, 1 - upkeepDiscountPct / 100);
   let attackPower = 0;
   let defensePower = techMods.defenseBonus;
   let unitCount = 0;
@@ -901,7 +1218,10 @@ export function computeFactionMilitaryPower(
     attackPower += Math.round((def.attack + techBonus) * hpRatio);
     defensePower += Math.round((def.defense + techBonus) * hpRatio);
     unitCount += 1;
-    unitMaintenanceGold += Math.max(1, Math.round(def.maintenanceGold * techMods.unitUpkeepMultiplier));
+    unitMaintenanceGold += Math.max(
+      1,
+      Math.round(def.maintenanceGold * techMods.unitUpkeepMultiplier * barracksUpkeepMult)
+    );
   }
 
   for (const tile of Object.values(worldState.hexes)) {
@@ -911,11 +1231,14 @@ export function computeFactionMilitaryPower(
     const assetName = assets[tile.structureIndex]?.name ?? '';
     const stats = getEffectiveBuildingStats(assetName, getBuildingLevel(tile));
     const modDef = aggregateTileModuleEffects(assetName, getInstalledModules(tile)).defenseBonus;
+    const doctrineFortBonus = FORTIFICATION_ASSETS.has(assetName)
+      ? techMods.fortificationDefenseBonus
+      : 0;
     const dmgPenalty = damagedHexes?.[key]?.defensePenalty ?? 0;
-    defensePower += Math.max(0, stats.defenseBonus + modDef - dmgPenalty);
+    defensePower += Math.max(0, stats.defenseBonus + modDef + doctrineFortBonus - dmgPenalty);
   }
 
-  return { attackPower, defensePower, unitCount, unitMaintenanceGold };
+  return { attackPower, defensePower, unitCount, unitMaintenanceGold, upkeepDiscountPct };
 }
 
 export function computeHexDefenseScore(

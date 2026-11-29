@@ -31,14 +31,19 @@ import {
 import { getBuildingDefinition } from '@/lib/buildings-catalog';
 import type { TurnProductionBreakdown, KingdomStageInfo } from '@/lib/economy-engine';
 import { countFactionTerritory } from '@/lib/faction-engine';
-import type { KingdomState } from '@/lib/kingdom-engine';
+import { isAutonomousAiEnabled, type KingdomState } from '@/lib/kingdom-engine';
 import { UNIT_CATALOG, type UnitEntity } from '@/lib/military-engine';
 import {
   TECH_BY_ID,
+  TECH_DOCTRINE_GROUPS,
   TECH_PATHS,
   TECH_PATH_LABELS_PT,
   TECH_TREE,
+  canChooseDoctrine,
   canStartResearch,
+  estimateTechTurns,
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
   type TechId,
   type TechPathId,
 } from '@/lib/tech-engine';
@@ -66,9 +71,14 @@ export interface KingdomModalProps {
     defensePower: number;
     unitCount: number;
     unitMaintenanceGold: number;
+    upkeepDiscountPct?: number;
   };
   onClose: () => void;
   onSelectTech: (techId: TechId) => void;
+  onSelectDoctrine?: (
+    groupId: TechDoctrineGroupId,
+    optionId: TechDoctrineOptionId
+  ) => void;
   onResolveEvent: (choiceId: string) => void;
   onDiplomacy: (factionId: string, action: 'truce' | 'trade_pact' | 'war') => void;
   onTrade: (resource: TradableResource, action: 'buy' | 'sell', quantity: number) => void;
@@ -94,6 +104,7 @@ export default function KingdomModal({
   militaryPower,
   onClose,
   onSelectTech,
+  onSelectDoctrine,
   onResolveEvent,
   onDiplomacy,
   onTrade,
@@ -553,18 +564,25 @@ export default function KingdomModal({
                           {city.name} · {city.stageLabelPt} (Estágio {city.level}/5)
                         </span>
                         <span className="text-[11px] font-semibold text-[#5c5140] tabular-nums">
-                          População: {city.population} / {city.housingCapacity} · Cresc.{' '}
+                          População: {city.population}/{city.housingCapacity} · Cresc.{' '}
                           {city.growthPerTurn >= 0 ? '+' : ''}
-                          {city.growthPerTurn}/turno · Trab. livres: {city.availableWorkers}
+                          {city.growthPerTurn}/t · Livres: {city.availableWorkers}
                           {(city.regionHexKeys?.length ?? 0) > 0
-                            ? ` · ${city.regionHexKeys?.length} hexes na região`
-                            : ''}{' '}
-                          · {city.stabilityLabelPt}
+                            ? ` · ${city.regionHexKeys?.length} hexes`
+                            : ''}
                           {city.nextLevelScore !== null
                             ? ` · Evol. ${city.developmentScore}/${city.nextLevelScore}`
                             : ' · Máx.'}
                         </span>
                       </div>
+                      {(economy.population.hasFoodDeficit ||
+                        city.population >= city.housingCapacity) && (
+                        <p className="text-[11px] font-bold text-rose-700">
+                          {economy.population.hasFoodDeficit
+                            ? 'Escassez de Alimento — crescimento pausado'
+                            : 'Habitação lotada — construa Casas ou Vilas para crescer'}
+                        </p>
+                      )}
 
                       {city.specializations.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -955,15 +973,24 @@ export default function KingdomModal({
 
                 {activeTech ? (
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold text-[#1f1a12] tabular-nums">
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#1f1a12] tabular-nums">
                       <span>
                         {activeTech.namePt}{' '}
                         <span className="font-normal text-[#6e604a]">
                           ({TECH_PATH_LABELS_PT[activeTech.path]} · Nível {activeTech.tier})
                         </span>
                       </span>
-                      <span>
-                        {kingdomState.research.progressScience} / {activeTech.costScience}
+                      <span data-testid="active-tech-eta">
+                        {(() => {
+                          const eta = estimateTechTurns(
+                            activeTech.costScience,
+                            economy.scienceNet,
+                            kingdomState.research.progressScience
+                          );
+                          return `${kingdomState.research.progressScience}/${activeTech.costScience} · ${
+                            eta === null ? 'Sem ciência' : `~${eta}t`
+                          }`;
+                        })()}
                       </span>
                     </div>
                     <div className="w-full h-2.5 rounded-full bg-[#e8dfd0] overflow-hidden">
@@ -987,6 +1014,116 @@ export default function KingdomModal({
                     Todas as {TECH_TREE.length} tecnologias foram pesquisadas!
                   </p>
                 )}
+              </section>
+
+              {/* Strategic Doctrinal Choices (Mutually Exclusive Trade-offs) */}
+              <section
+                data-testid="tech-doctrines-section"
+                className="bg-white border border-[#d9ceb8] rounded-xl p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h3 className="font-display text-sm font-bold text-[#1f1a12] flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-amber-700" aria-hidden="true" />
+                    Doutrinas Estratégicas (Escolhas Permanentes)
+                  </h3>
+                  <span className="text-[11px] font-semibold text-[#5c5140] tabular-nums">
+                    {Object.keys(kingdomState.research.chosenDoctrines ?? {}).length}/
+                    {TECH_DOCTRINE_GROUPS.length} definidas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  {TECH_DOCTRINE_GROUPS.map((group) => {
+                    const chosenId = kingdomState.research.chosenDoctrines?.[group.id] ?? null;
+                    const reqTech = TECH_BY_ID[group.requiredTech];
+                    const unlockedGroup = kingdomState.research.unlocked.includes(group.requiredTech);
+                    return (
+                      <div
+                        key={group.id}
+                        data-testid={`doctrine-group-${group.id}`}
+                        className="bg-[#f7f2e6] border border-[#e0d6c3] rounded-xl p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <p className="font-display text-xs font-bold text-[#1f1a12]">
+                            {group.titlePt}
+                          </p>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              chosenId
+                                ? 'bg-emerald-700 text-white'
+                                : unlockedGroup
+                                  ? 'bg-amber-200 text-amber-950'
+                                  : 'bg-[#e5dcc7] text-[#5c5140]'
+                            }`}
+                          >
+                            {chosenId
+                              ? 'Definida'
+                              : unlockedGroup
+                                ? 'Escolha 1 opção'
+                                : `Requer ${reqTech?.namePt ?? group.requiredTech}`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {group.options.map((opt) => {
+                            const isChosen = chosenId === opt.id;
+                            const isLockedOut = Boolean(chosenId && chosenId !== opt.id);
+                            const check = canChooseDoctrine(
+                              kingdomState.research,
+                              group.id,
+                              opt.id
+                            );
+                            return (
+                              <div
+                                key={opt.id}
+                                data-testid={`doctrine-option-${opt.id}`}
+                                className={`rounded-lg border p-2.5 flex flex-col justify-between gap-2 ${
+                                  isChosen
+                                    ? 'bg-emerald-50 border-emerald-500'
+                                    : isLockedOut
+                                      ? 'bg-[#f1eadc] border-[#ddd2be] opacity-60'
+                                      : 'bg-white border-[#d9ceb8]'
+                                }`}
+                              >
+                                <div className="space-y-0.5">
+                                  <p className="text-xs font-bold text-[#1f1a12]">
+                                    {opt.namePt}
+                                  </p>
+                                  <p className="text-[11px] font-semibold text-emerald-800">
+                                    Ganho: {opt.gainSummaryPt}
+                                  </p>
+                                  <p className="text-[11px] font-medium text-amber-900">
+                                    Contrapartida: {opt.tradeoffSummaryPt}
+                                  </p>
+                                </div>
+                                {isChosen ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
+                                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                    Doutrina ativa
+                                  </span>
+                                ) : !isLockedOut && check.ok && onSelectDoctrine ? (
+                                  <button
+                                    type="button"
+                                    data-testid={`doctrine-select-${opt.id}`}
+                                    onClick={() => onSelectDoctrine(group.id, opt.id)}
+                                    className="min-h-[36px] px-2.5 rounded-lg bg-[#2a2319] text-white text-[11px] font-bold hover:bg-[#1f1a12] cursor-pointer"
+                                  >
+                                    Adotar Doutrina
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-[#6e604a]">
+                                    {isLockedOut
+                                      ? 'Descartada pela escolha oposta'
+                                      : check.reasonPt ?? 'Bloqueada'}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </section>
 
               {/* 6-Path Selector Bar (compact & touch-friendly for mobile) */}
@@ -1148,6 +1285,16 @@ export default function KingdomModal({
                                     </span>
                                     <span className="text-[11px] font-bold text-[#5c5140] tabular-nums">
                                       {tech.costScience} Ciência
+                                      {!unlocked
+                                        ? (() => {
+                                            const eta = estimateTechTurns(
+                                              tech.costScience,
+                                              economy.scienceNet,
+                                              isActive ? kingdomState.research.progressScience : 0
+                                            );
+                                            return eta === null ? '' : ` · ~${eta}t`;
+                                          })()
+                                        : ''}
                                     </span>
                                   </div>
 
@@ -1178,6 +1325,15 @@ export default function KingdomModal({
                                         );
                                       })}
                                     </div>
+                                  )}
+
+                                  {tech.descriptionPt && (
+                                    <details className="pt-0.5 text-[11px] text-[#5c5140]">
+                                      <summary className="cursor-pointer font-semibold text-emerald-800 hover:text-emerald-950">
+                                        Detalhes da tecnologia
+                                      </summary>
+                                      <p className="mt-1 leading-snug">{tech.descriptionPt}</p>
+                                    </details>
                                   )}
                                 </div>
 
@@ -1245,6 +1401,11 @@ export default function KingdomModal({
                   <p className="mt-0.5 font-display text-base font-bold text-[#1f1a12]">
                     {formatCash(militaryPower.unitMaintenanceGold)}/t
                   </p>
+                  {(militaryPower.upkeepDiscountPct ?? 0) > 0 && (
+                    <p className="text-[10px] font-bold text-emerald-800">
+                      -{militaryPower.upkeepDiscountPct}% por Quartel/Arsenal
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1384,10 +1545,20 @@ export default function KingdomModal({
 
               {/* Rival Factions */}
               <section className="space-y-2.5">
-                <h3 className="font-display text-sm font-bold text-[#1f1a12] flex items-center gap-1.5">
-                  <Handshake className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-                  Facções Vizinhas
-                </h3>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h3 className="font-display text-sm font-bold text-[#1f1a12] flex items-center gap-1.5">
+                    <Handshake className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    Facções Vizinhas
+                  </h3>
+                  {!isAutonomousAiEnabled() && (
+                    <span
+                      data-testid="ai-suspended-note"
+                      className="text-[11px] font-semibold text-[#5c5140]"
+                    >
+                      Ações autônomas das IAs pausadas para testes
+                    </span>
+                  )}
+                </div>
 
                 {kingdomState.factions.map((faction) => {
                   const tiles = countFactionTerritory(

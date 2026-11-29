@@ -30,12 +30,18 @@ import {
 } from '@/lib/build-rules';
 import { createRandomWorldSeed } from '@/lib/world-generator';
 import {
+  DEFENSIVE_ROLE_ASSETS,
   UNIT_CATALOG,
   getUnitAt,
+  type FortificationReport,
   type UnitEntity,
   type UnitType,
 } from '@/lib/military-engine';
-import type { TechId } from '@/lib/tech-engine';
+import type {
+  TechDoctrineGroupId,
+  TechDoctrineOptionId,
+  TechId,
+} from '@/lib/tech-engine';
 import type { TradableResource } from '@/lib/trade-engine';
 import {
   canBuildOrUpgradeRoad,
@@ -70,6 +76,7 @@ import {
   getConstructionAt,
   getExpansionAt,
   getKingdomEconomy,
+  getKingdomHexFortification,
   getKingdomMarket,
   getKingdomProgression,
   getKingdomRoadSummary,
@@ -82,6 +89,7 @@ import {
   performDiplomacyAction,
   recruitUnitInKingdom,
   resolveKingdomEvent,
+  selectResearchDoctrineInKingdom,
   serializeKingdomState,
   setActiveResearchInKingdom,
   startExpansionInKingdom,
@@ -950,6 +958,26 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     [showToast]
   );
 
+  const handleSelectDoctrine = useCallback(
+    (groupId: TechDoctrineGroupId, optionId: TechDoctrineOptionId) => {
+      const res = selectResearchDoctrineInKingdom(
+        kingdomStateRef.current,
+        groupId,
+        optionId
+      );
+      if (!res.selected) {
+        gameAudio.playError();
+        showToast(res.messagePt);
+        return;
+      }
+      kingdomStateRef.current = res.nextState;
+      setKingdomState(res.nextState);
+      gameAudio.playCycle();
+      showToast(res.messagePt);
+    },
+    [showToast]
+  );
+
   const handleRecruitUnit = useCallback(
     (unitType: UnitType) => {
       const coord = selectedHexRef.current;
@@ -1355,6 +1383,19 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       worldState: kingdomStateRef.current.worldState,
       underConstructionKeys: under,
     });
+    const initEconomy = getKingdomEconomy(kingdomStateRef.current, HEX_ASSETS);
+    controller.syncLivingWorldState({
+      constructions: kingdomStateRef.current.constructions.map((c) => ({
+        key: hexKey(c.q, c.r),
+        q: c.q,
+        r: c.r,
+        assetName: c.assetName,
+        turnsRemaining: c.turnsRemaining,
+        totalTurns: c.totalTurns,
+        kind: c.kind ?? 'build',
+      })),
+      operationsByKey: initEconomy.buildingsByKey,
+    });
     controller.syncUnits(kingdomStateRef.current.units, null, []);
 
     return () => {
@@ -1541,6 +1582,21 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
   useEffect(() => {
     controllerRef.current?.syncExpansionOverlay(expansionOverlayData);
   }, [expansionOverlayData]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLivingWorldState({
+      constructions: kingdomState.constructions.map((c) => ({
+        key: hexKey(c.q, c.r),
+        q: c.q,
+        r: c.r,
+        assetName: c.assetName,
+        turnsRemaining: c.turnsRemaining,
+        totalTurns: c.totalTurns,
+        kind: c.kind ?? 'build',
+      })),
+      operationsByKey: economy.buildingsByKey,
+    });
+  }, [kingdomState.constructions, economy.buildingsByKey]);
 
   const progression = useMemo(
     () => getKingdomProgression(kingdomState, HEX_ASSETS),
@@ -1837,6 +1893,23 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     );
   }, [kingdomState, selectedHex, selectedHexHasConstruction]);
 
+  const selectedFortificationReport = useMemo<FortificationReport | null>(() => {
+    if (
+      !selectedHex ||
+      !selectedHexHasConstruction ||
+      !selectedTileAssetName ||
+      !DEFENSIVE_ROLE_ASSETS.has(selectedTileAssetName)
+    ) {
+      return null;
+    }
+    return getKingdomHexFortification(
+      kingdomState,
+      selectedHex.q,
+      selectedHex.r,
+      HEX_ASSETS
+    );
+  }, [kingdomState, selectedHex, selectedHexHasConstruction, selectedTileAssetName]);
+
   return (
     <div
       data-reduce-animations={audioPrefs.reduceAnimations ? 'true' : 'false'}
@@ -1890,6 +1963,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         selectedHexUnit={selectedHexUnit}
         selectedHexFaction={selectedHexFaction}
         selectedBuildingReport={selectedBuildingReport}
+        selectedFortificationReport={selectedFortificationReport}
         selectedCity={selectedCity}
         selectedRoad={selectedRoad}
         selectedRoadCheck={selectedRoadCheck}
@@ -1949,6 +2023,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         militaryPower={progression.military}
         onClose={() => setKingdomModalOpen(false)}
         onSelectTech={handleSelectTech}
+        onSelectDoctrine={handleSelectDoctrine}
         onResolveEvent={handleResolveEvent}
         onDiplomacy={handleDiplomacy}
         onTrade={handleTradeResource}

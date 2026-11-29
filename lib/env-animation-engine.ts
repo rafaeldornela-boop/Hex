@@ -34,6 +34,15 @@ export interface EnvQualityBudget {
   maxForgeLights: number;
   maxBanners: number;
   waterShaderDetail: 1 | 2;
+  // Living World 1.0 budgets (workers, urban life, maritime & productive mechanisms)
+  maxWorkers: number;
+  maxCitizens: number;
+  maxCarts: number;
+  maxBoats: number;
+  maxWorkDust: number;
+  maxAnimatedBuildings: number;
+  livingNearDistance: number;
+  livingCullDistance: number;
 }
 
 export interface EnvAnimationFlags {
@@ -48,6 +57,12 @@ export interface EnvAnimationFlags {
   showLightOrbs: boolean;
   animateLightFlicker: boolean;
   showBurstEffects: boolean;
+  // Living World 1.0 flags (strictly separating motion from particles/FX)
+  animateBuildingMechanisms: boolean;
+  animateLivingAgents: boolean;
+  animateBoats: boolean;
+  showWorkEffects: boolean;
+  showForgeGlow: boolean;
 }
 
 export interface WaterTileMetadata {
@@ -158,6 +173,14 @@ export function resolveEnvironmentalQualityBudget(
         maxForgeLights: 56,
         maxBanners: 36,
         waterShaderDetail: 2,
+        maxWorkers: 56,
+        maxCitizens: 40,
+        maxCarts: 16,
+        maxBoats: 14,
+        maxWorkDust: 36,
+        maxAnimatedBuildings: 48,
+        livingNearDistance: 15,
+        livingCullDistance: 30,
       };
     case 'mobile-balanced':
       return {
@@ -168,6 +191,14 @@ export function resolveEnvironmentalQualityBudget(
         maxForgeLights: 32,
         maxBanners: 22,
         waterShaderDetail: 2,
+        maxWorkers: 28,
+        maxCitizens: 18,
+        maxCarts: 8,
+        maxBoats: 8,
+        maxWorkDust: 18,
+        maxAnimatedBuildings: 28,
+        livingNearDistance: 12,
+        livingCullDistance: 24,
       };
     case 'mobile-low':
       return {
@@ -178,6 +209,14 @@ export function resolveEnvironmentalQualityBudget(
         maxForgeLights: 18,
         maxBanners: 12,
         waterShaderDetail: 1,
+        maxWorkers: 14,
+        maxCitizens: 8,
+        maxCarts: 4,
+        maxBoats: 4,
+        maxWorkDust: 8,
+        maxAnimatedBuildings: 16,
+        livingNearDistance: 10,
+        livingCullDistance: 19,
       };
     case 'software':
     default:
@@ -189,6 +228,14 @@ export function resolveEnvironmentalQualityBudget(
         maxForgeLights: 24,
         maxBanners: 16,
         waterShaderDetail: 1,
+        maxWorkers: 24,
+        maxCitizens: 16,
+        maxCarts: 8,
+        maxBoats: 8,
+        maxWorkDust: 14,
+        maxAnimatedBuildings: 26,
+        livingNearDistance: 13,
+        livingCullDistance: 26,
       };
   }
 }
@@ -213,6 +260,11 @@ export function resolveEnvAnimationFlags(opts: {
     showLightOrbs: !reduceEffects,
     animateLightFlicker: !reduceAnimations && !reduceEffects,
     showBurstEffects: !reduceEffects,
+    animateBuildingMechanisms: !reduceAnimations,
+    animateLivingAgents: !reduceAnimations,
+    animateBoats: !reduceAnimations,
+    showWorkEffects: !reduceEffects && !reduceAnimations,
+    showForgeGlow: !reduceEffects,
   };
 }
 

@@ -70,9 +70,11 @@ export type BuildingModuleId =
   | 'acad_library'
   | 'acad_scriptorium'
   | 'acad_observatory'
+  | 'acad_chancery'
   | 'mil_armory'
   | 'mil_beacon'
   | 'mil_training_yard'
+  | 'mil_gatehouse'
   | 'cabin_hunters'
   | 'cabin_foraging'
   | 'cabin_lumber_camp'
@@ -139,9 +141,11 @@ export type BuildingModuleVisualKind =
   | 'library_wing'
   | 'scriptorium'
   | 'observatory'
+  | 'chancery_hall'
   | 'armory'
   | 'watch_beacon'
   | 'training_yard'
+  | 'gatehouse'
   | 'hunters_lodge'
   | 'foraging_rack'
   | 'lumber_camp'
@@ -1071,8 +1075,8 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
   acad_library: {
     id: 'acad_library',
     category: 'academic',
-    labelPt: 'Biblioteca',
-    summaryPt: '+20% Ciência · +15 Armazém Geral',
+    labelPt: 'Biblioteca Real',
+    summaryPt: '+20% Ciência · +15 Armazém · +1 Qualidade Urbana · +2 Vocação Acadêmica',
     compatibleAssets: ['building-wizard-tower'],
     baseCost: makeCost({ gold: 130, wood: 18, stone: 14 }),
     buildTimeTurns: 2,
@@ -1080,6 +1084,8 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     effects: {
       prodPct: { science: 0.2 },
       storageGeneralBonus: 15,
+      urbanQualityBonus: 1,
+      regionalWeights: { academic: 2 },
     },
     visual: { kind: 'library_wing', footprintRadius: 0.085, defaultOffset: [-0.34, 0.0] },
   },
@@ -1087,7 +1093,7 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     id: 'acad_scriptorium',
     category: 'academic',
     labelPt: 'Scriptorium',
-    summaryPt: '+2 Ciência · +1 Ouro por turno',
+    summaryPt: '+2 Ciência · +1 Ouro · +1.5 Influência cultural',
     compatibleAssets: ['building-wizard-tower'],
     baseCost: makeCost({ gold: 145, wood: 16, stone: 12 }),
     buildTimeTurns: 2,
@@ -1095,14 +1101,16 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     effects: {
       flatScience: 2,
       flatGold: 1,
+      influenceBonus: 1.5,
+      regionalWeights: { academic: 2 },
     },
     visual: { kind: 'scriptorium', footprintRadius: 0.085, defaultOffset: [-0.24, -0.21] },
   },
   acad_observatory: {
     id: 'acad_observatory',
     category: 'academic',
-    labelPt: 'Observatório',
-    summaryPt: '+28% Ciência · +3 Vocação Acadêmica',
+    labelPt: 'Observatório Astral',
+    summaryPt: '+28% Ciência · +1 Alcance de vigília · +3 Vocação Acadêmica',
     compatibleAssets: ['building-wizard-tower'],
     baseCost: makeCost({ gold: 210, wood: 14, stone: 22, metal: 4 }),
     buildTimeTurns: 4,
@@ -1113,11 +1121,29 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     },
     visual: { kind: 'observatory', footprintRadius: 0.08, defaultOffset: [0.34, 0.0] },
   },
+  acad_chancery: {
+    id: 'acad_chancery',
+    category: 'academic',
+    labelPt: 'Chancelaria Técnica',
+    summaryPt: '+2 Cap. Território · +1 Ciência · +2 Influência · -1 manutenção',
+    compatibleAssets: ['building-wizard-tower'],
+    baseCost: makeCost({ gold: 175, wood: 16, stone: 20, metal: 2 }),
+    buildTimeTurns: 3,
+    requiredTech: 'construction',
+    effects: {
+      adminCapacityBonus: 2,
+      flatScience: 1,
+      influenceBonus: 2,
+      maintenanceDelta: -1,
+      regionalWeights: { academic: 2, urban: 1.5 },
+    },
+    visual: { kind: 'chancery_hall', footprintRadius: 0.085, defaultOffset: [0.24, 0.22] },
+  },
   mil_armory: {
     id: 'mil_armory',
     category: 'military',
     labelPt: 'Armaria',
-    summaryPt: '+4 Defesa · +20 Armazém Geral',
+    summaryPt: '+4 Defesa · +20 Armazém · +1 alcance suprimento · -6% manut. tropas',
     compatibleAssets: [...MILITARY_ASSETS, 'building-castle'],
     baseCost: makeCost({ gold: 140, wood: 16, stone: 16, metal: 4 }),
     buildTimeTurns: 2,
@@ -1132,7 +1158,7 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     id: 'mil_beacon',
     category: 'military',
     labelPt: 'Farol de Vigia',
-    summaryPt: '+3 Defesa · +25% proteção no inverno e tempestades',
+    summaryPt: '+3 Defesa · +1 alcance de observação · +25% proteção climática',
     compatibleAssets: MILITARY_ASSETS,
     baseCost: makeCost({ gold: 120, wood: 14, stone: 14, metal: 2 }),
     buildTimeTurns: 2,
@@ -1148,7 +1174,7 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     id: 'mil_training_yard',
     category: 'military',
     labelPt: 'Campo de Treino',
-    summaryPt: '+3 Defesa · +2 Qualidade Urbana',
+    summaryPt: '+3 Defesa · +2 Qualidade Urbana · disciplina de guarnição',
     compatibleAssets: MILITARY_ASSETS,
     baseCost: makeCost({ gold: 150, wood: 20, stone: 12, metal: 3 }),
     buildTimeTurns: 3,
@@ -1158,6 +1184,21 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
       urbanQualityBonus: 2,
     },
     visual: { kind: 'training_yard', footprintRadius: 0.09, defaultOffset: [-0.22, 0.22] },
+  },
+  mil_gatehouse: {
+    id: 'mil_gatehouse',
+    category: 'military',
+    labelPt: 'Portão Fortificado',
+    summaryPt: '+5 Defesa · +10% Logística viária · reforço contra cerco',
+    compatibleAssets: ['building-wall', 'building-walls', 'unit-wall-tower', 'building-castle'],
+    baseCost: makeCost({ gold: 145, wood: 14, stone: 24, metal: 4 }),
+    buildTimeTurns: 2,
+    requiredTech: 'construction',
+    effects: {
+      defenseBonus: 5,
+      logisticsBonusPct: 0.1,
+    },
+    visual: { kind: 'gatehouse', footprintRadius: 0.085, defaultOffset: [0.0, 0.29] },
   },
 
   // ======================== CABANA (FRONTIER) ========================

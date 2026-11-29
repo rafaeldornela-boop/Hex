@@ -396,6 +396,13 @@ export function evaluateRegionalWorld(params: {
       if (HOUSING_BUILDINGS.has(assetName)) {
         const stats = getEffectiveBuildingStats(assetName, lv);
         scores.urban += (Math.min(18, stats.housingCapacity) * 0.28 + 1.2 + (lv - 1) * 0.65) * weight;
+        if (assetName === 'building-townhall') {
+          scores.urban += (2.8 + (lv - 1) * 2.2) * weight;
+          if (lv >= 2) {
+            scores.commercial += (lv - 1) * 1.0 * weight;
+            scores.academic += (lv - 1) * 0.8 * weight;
+          }
+        }
         if ((assetName === 'building-village' || assetName === 'unit-mansion') && lv >= 2) {
           scores.commercial += (lv - 1) * 0.75 * weight;
         }
@@ -414,7 +421,8 @@ export function evaluateRegionalWorld(params: {
         portKeys.push(key);
       }
       if (ACADEMIC_BUILDINGS.has(assetName)) {
-        scores.academic += 8.2 * levelScale * weight + (connected ? 2.2 : 0);
+        scores.academic += 8.6 * levelScale * weight + (connected ? 2.4 : 0);
+        if (lv >= 2) scores.urban += (lv - 1) * 1.1 * weight;
         academicKeys.push(key);
       }
 
@@ -593,19 +601,30 @@ export function evaluateRegionalWorld(params: {
     }
 
     if (academicKeys.length >= 1 && (housingKeys.length >= 2 || hasRoadLink(academicKeys))) {
+      const hasHighAcademic =
+        academicKeys.length >= 2 ||
+        academicKeys.some((k) => getBuildingLevel(worldState.hexes[k]) >= 2);
+      const acadPct = hasHighAcademic ? 15 : 12;
       assignDistrict(
         'academic',
         'Distrito Acadêmico',
         academicKeys,
-        12,
+        acadPct,
         0,
-        '+12% ciência local'
+        `+${acadPct}% ciência local`
       );
     }
 
+    const hasTownhallBoost = assignedTiles.some(
+      (t) =>
+        !underConstructionKeys?.has(hexKey(t.q, t.r)) &&
+        assets[t.structureIndex]?.name === 'building-townhall' &&
+        getBuildingLevel(t) >= 2
+    );
     const localProductionBonusPct = Math.min(
-      18,
-      districts.reduce((sum, d) => sum + Math.round(d.bonusPct / 2), 0)
+      20,
+      districts.reduce((sum, d) => sum + Math.round(d.bonusPct / 2), 0) +
+        (hasTownhallBoost ? 2 : 0)
     );
 
     cityProfilesById[city.id] = {

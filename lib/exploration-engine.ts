@@ -8,6 +8,8 @@ import {
   getAxialNeighbors,
 } from './territory-engine';
 import {
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
   type TechId,
   getTechModifiers,
 } from './tech-engine';
@@ -236,19 +238,32 @@ export function evaluateExploration(params: {
   q: number;
   r: number;
   unlockedTechs?: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
+  watchtowerRangeBonus?: number;
   availableGold?: number;
   availableFood?: number;
 }): ExplorationEvaluation {
-  const { exploration, worldState, q, r, unlockedTechs = [], availableGold, availableFood } = params;
+  const {
+    exploration,
+    worldState,
+    q,
+    r,
+    unlockedTechs = [],
+    chosenDoctrines,
+    watchtowerRangeBonus = 0,
+    availableGold,
+    availableFood,
+  } = params;
   const targetKey = hexKey(q, r);
   const targetCoord: AxialCoord = { q, r };
   const tiles = getTiles(worldState);
   const tile = tiles[targetKey];
 
-  // Base range is 2
-  const techRangeBonus = getTechModifiers(unlockedTechs).explorationRangeBonus;
+  // Base range is 2, extended by techs, frontier watchtowers/observatories, and active maps
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
+  const techRangeBonus = techMods.explorationRangeBonus + techMods.watchtowerRangeBonus;
   const tempRangeBonus = exploration.rangeBonusTurnsRemaining > 0 ? exploration.rangeBonus : 0;
-  const effectiveRange = 2 + techRangeBonus + tempRangeBonus;
+  const effectiveRange = 2 + techRangeBonus + tempRangeBonus + Math.max(0, Math.round(watchtowerRangeBonus));
 
   // Rule 5: Cannot explore already revealed or player-owned hex
   if (exploration.revealedKeys.includes(targetKey)) {

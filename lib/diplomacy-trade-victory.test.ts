@@ -317,7 +317,9 @@ test('Interfaction Trade analyzes surplus/scarcity, quotes dynamic prices, settl
   assert.ok(routeRes.routeId);
   state = routeRes.nextState;
 
-  const afterTurn = advanceKingdomTurn(state, HEX_ASSETS).nextState;
+  const afterTurn = advanceKingdomTurn(state, HEX_ASSETS, {
+    autonomousAiEnabled: true,
+  }).nextState;
   const routeAfterTurn = afterTurn.interfactionTrade!.routes.find(
     (r) => r.id === routeRes.routeId
   )!;
@@ -597,7 +599,9 @@ test('Conflict consequences damage hexes, cut economy proportionally, pay repara
   assert.match(peaceRes.messagePt, /Reparações/);
   const cashBeforeRep = peaceRes.nextState.worldState.cash;
   const ironCashBefore = peaceRes.nextState.factions.find((f) => f.id === 'iron_clan')!.cash;
-  const afterRepTurn = advanceKingdomTurn(peaceRes.nextState, HEX_ASSETS).nextState;
+  const afterRepTurn = advanceKingdomTurn(peaceRes.nextState, HEX_ASSETS, {
+    autonomousAiEnabled: true,
+  }).nextState;
   const ironCashAfter = afterRepTurn.factions.find((f) => f.id === 'iron_clan')!.cash;
   assert.ok(ironCashAfter <= ironCashBefore + 60); // paid reparations out of cash/turn balance
   assert.ok(afterRepTurn.worldState.cash >= cashBeforeRep - 100);

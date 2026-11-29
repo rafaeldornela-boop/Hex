@@ -38,8 +38,19 @@ import {
   type PortCommerceFlowReport,
   type WorldAdjacencySummary,
 } from './adjacency-engine';
-import { getTechModifiers, type TechId } from './tech-engine';
-import { computeFactionMilitaryPower, type UnitEntity } from './military-engine';
+import {
+  getTechModifiers,
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
+  type TechId,
+} from './tech-engine';
+import {
+  computeFactionMilitaryPower,
+  computeMilitaryUpkeepDiscountPct,
+  getDefensiveStructureRoleLabel,
+  getStructureObservationRange,
+  type UnitEntity,
+} from './military-engine';
 import type { ActiveWorldEffect } from './events-engine';
 import {
   computeRoadConnectivity,
@@ -660,6 +671,7 @@ export function computeTurnEconomyBreakdown(params: {
   resources: KingdomResources;
   population: number;
   unlockedTechs: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   units: UnitEntity[];
   assets: HexAssetEntry[];
   owner?: HexOwner;
@@ -691,6 +703,7 @@ export function computeTurnEconomyBreakdown(params: {
     resources,
     population,
     unlockedTechs,
+    chosenDoctrines,
     units,
     assets,
     owner = 'player',
@@ -712,7 +725,7 @@ export function computeTurnEconomyBreakdown(params: {
     damagedHexPenaltiesByKey = {},
   } = params;
 
-  const mods = getTechModifiers(unlockedTechs);
+  const mods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const seasonProfile = season ? getSeasonEconomicProfile(season) : null;
   const seasonFoodMult = seasonProfile ? seasonProfile.foodProductionMult : 1;
   const seasonWoodMult = seasonProfile ? seasonProfile.woodProductionMult : 1;
@@ -1107,7 +1120,9 @@ export function computeTurnEconomyBreakdown(params: {
     assets,
     owner,
     unlockedTechs,
-    underConstructionKeys
+    underConstructionKeys,
+    undefined,
+    chosenDoctrines
   );
   const unitPopUsed = units
     .filter((u) => u.owner === owner && u.hp > 0)
@@ -1719,7 +1734,8 @@ export function computeTurnEconomyBreakdown(params: {
 
     const waterMitigation =
       weather.id === 'drought_weather' && item.hasWaterNeighbor ? 0.35 : 0;
-    const techAgriMitigation = unlockedTechs.includes('agriculture') ? 0.1 : 0;
+    const techAgriMitigation =
+      (unlockedTechs.includes('agriculture') ? 0.1 : 0) + mods.climateResilienceBonus;
     const seasonModRes =
       item.modEff.seasonalResilience +
       (season === 'winter' ? item.modEff.winterResilience : 0);
@@ -1741,7 +1757,7 @@ export function computeTurnEconomyBreakdown(params: {
     const effWeatherFood = computeResilientMultiplier(
       weatherFoodMult,
       item.stats.seasonalResilience + weatherModRes,
-      waterMitigation
+      waterMitigation + mods.climateResilienceBonus
     );
     const effSeasonWood = computeResilientMultiplier(
       seasonWoodMult,
@@ -2733,8 +2749,30 @@ export function computeTurnEconomyBreakdown(params: {
         (item.level >= 3 ? 2 : 0) +
         item.modEff.adminCapacityBonus;
       const totalStorage = item.stats.storageBonus + item.modEff.storageGeneralBonus;
-      resourceOriginPt = 'Administração territorial · Sede municipal';
-      capacitySummaryPt = `+${adminCap} Cap. Território · +${totalStorage} Armazém · Nv.${item.level}`;
+      const reachNote = item.level >= 3 ? ' · +1 Alcance Admin' : '';
+      resourceOriginPt = 'Administração territorial · Sede municipal & centro cívico';
+      capacitySummaryPt = `+${adminCap} Cap. Território${reachNote} · +${totalStorage} Armazém · Nv.${item.level}`;
+      if (item.level >= 2) {
+        bonusSummaryPt.push('Coesão regional (+eficiência distrital da cidade)');
+      }
+      if (item.level >= 3) {
+        bonusSummaryPt.push('Alcance administrativo estendido (+1 hex para expansão)');
+      }
+    } else if (item.assetName === 'building-wizard-tower') {
+      const acadCap =
+        (item.level >= 3 ? 3 : item.level >= 2 ? 2 : 0) +
+        (item.installedModules.includes('acad_chancery') ? 2 : 0);
+      const urbanQual = item.stats.urbanQualityBonus + item.modEff.urbanQualityBonus;
+      resourceOriginPt = 'Centro de Conhecimento · Pesquisa & formação acadêmica';
+      capacitySummaryPt = `+${actualProduction.science} Ciência/t${
+        acadCap > 0 ? ` · +${acadCap} Cap. Território` : ''
+      }${urbanQual > 0 ? ` · +${urbanQual} Qualidade Urbana` : ''} · Nv.${item.level}`;
+      if (item.installedModules.includes('acad_chancery')) {
+        bonusSummaryPt.push('Chancelaria Real (+2 Cap. Território e influência)');
+      }
+      if (item.installedModules.includes('acad_scriptorium')) {
+        bonusSummaryPt.push('Scriptorium (+1 Ciência e influência cultural)');
+      }
     } else if (item.assetName === 'building-market') {
       const mRep = commerceChain.marketsByKey[item.key];
       if (mRep) {
@@ -2878,7 +2916,10 @@ export function computeTurnEconomyBreakdown(params: {
     } else if (
       item.assetName === 'building-archery' ||
       item.assetName === 'building-tower' ||
-      item.assetName === 'unit-wall-tower'
+      item.assetName === 'building-wall' ||
+      item.assetName === 'building-walls' ||
+      item.assetName === 'unit-wall-tower' ||
+      item.assetName === 'building-castle'
     ) {
       const neighbors = getHexNeighbors(worldState, item.tile.q, item.tile.r, assets, underConstructionKeys);
       let protectedCount = 0;
@@ -2888,14 +2929,62 @@ export function computeTurnEconomyBreakdown(params: {
           protectedCount += 1;
         }
       }
-      if (
-        (item.assetName === 'building-tower' || item.assetName === 'unit-wall-tower') &&
-        getHexTerrainAndResource(item.tile.q, item.tile.r, item.tile).terrainType === 'mountain'
-      ) {
-        bonusSummaryPt.push('Altitude de Montanha (+3 Def / +Alcance)');
+      const roleLabel = getDefensiveStructureRoleLabel(item.assetName);
+      if (roleLabel) {
+        resourceOriginPt = roleLabel;
       }
+      const obsRange = getStructureObservationRange({
+        tile: item.tile,
+        assetName: item.assetName,
+        unlockedTechs,
+        chosenDoctrines,
+      });
+      const totalDef = item.stats.defenseBonus + item.modEff.defenseBonus;
+      const isMountain =
+        getHexTerrainAndResource(item.tile.q, item.tile.r, item.tile).terrainType === 'mountain';
+
+      if (item.assetName === 'building-tower') {
+        capacitySummaryPt = `Vigilância: raio ${obsRange} hexes · +${totalDef} Def local · Nv.${item.level}`;
+        if (isMountain) {
+          bonusSummaryPt.push('Altitude de Montanha (+3 Def / +1 Alcance visual)');
+        }
+        if (item.installedModules.includes('mil_beacon')) {
+          bonusSummaryPt.push('Torre de Alarme (+1 raio de vigilância)');
+        }
+      } else if (item.assetName === 'building-wall') {
+        capacitySummaryPt = `Perímetro leve · +${totalDef} Def · Cobertura de povoado · Nv.${item.level}`;
+        bonusSummaryPt.push('Proteção inicial de Casas, Vilas e Prefeitura adjacentes');
+      } else if (item.assetName === 'building-walls') {
+        const siegePct = item.level >= 3 ? 40 : item.level === 2 ? 30 : 20;
+        capacitySummaryPt = `Fortificação pesada · +${totalDef} Def · -${siegePct}% dano de cerco · Nv.${item.level}`;
+        bonusSummaryPt.push('Bônus estrutural em passagens, estradas e pontes');
+      } else if (item.assetName === 'unit-wall-tower') {
+        const bastionCap = item.level >= 3 ? 2 : 0;
+        const supplyHubReach = item.level >= 3 ? 2 : item.level === 2 ? 1 : 0;
+        capacitySummaryPt = `Bastião · +${totalDef} Def · Raio ${obsRange}h${
+          supplyHubReach > 0 ? ` · +${supplyHubReach} Suprimento` : ''
+        }${bastionCap > 0 ? ` · +${bastionCap} Cap. Território` : ''} · Nv.${item.level}`;
+        if (isMountain) {
+          bonusSummaryPt.push('Altitude de Montanha (+3 Def / +1 Alcance)');
+        }
+        bonusSummaryPt.push('Guarnição avançada e recrutamento de Cavaleiros');
+      } else if (item.assetName === 'building-archery') {
+        const upkeepDisc = computeMilitaryUpkeepDiscountPct({
+          worldState,
+          assets,
+          owner,
+          underConstructionKeys,
+        });
+        const supplyHubReach = item.level >= 3 ? 2 : item.level === 2 ? 1 : 0;
+        capacitySummaryPt = `Quartel · -${upkeepDisc}% custo tropas · +${supplyHubReach} Suprimento · Nv.${item.level}`;
+        bonusSummaryPt.push('Recrutamento de Infantaria/Arqueiros e organização militar');
+      } else if (item.assetName === 'building-castle') {
+        capacitySummaryPt = `Cidadela Real · +${totalDef} Def · Centro soberano & suprimento · Nv.${item.level}`;
+        bonusSummaryPt.push('Entrincheiramento superior (+4) e redução de danos de cerco');
+      }
+
       if (protectedCount > 0) {
-        bonusSummaryPt.push(`Protege ${protectedCount} prédio(s) adjacente(s)`);
+        bonusSummaryPt.push(`Cobertura para ${protectedCount} prédio(s) adjacente(s)`);
       }
     }
 
@@ -3060,7 +3149,10 @@ export function computeTurnEconomyBreakdown(params: {
     storageCaps: {
       wood: 100 + storageBonus,
       stone: 100 + storageBonus,
-      food: 120 + storageBonus + regionalFoodStorageBonus + moduleFoodStorageBonus,
+      food: Math.round(
+        (120 + storageBonus + regionalFoodStorageBonus + moduleFoodStorageBonus) *
+          mods.foodStorageMultiplier
+      ),
       ore: 80 + storageBonus,
       metal: 60 + storageBonus,
     },

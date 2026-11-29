@@ -65,10 +65,149 @@ export interface TechDefinition {
   effects: Record<string, number>;
 }
 
+export type TechDoctrineGroupId =
+  | 'agrarian_doctrine'
+  | 'civic_doctrine'
+  | 'academic_doctrine'
+  | 'defense_doctrine';
+
+export type TechDoctrineOptionId =
+  | 'agrarian_granaries'
+  | 'rural_colonization'
+  | 'civic_charters'
+  | 'guild_mastery'
+  | 'applied_engineering'
+  | 'royal_patronage'
+  | 'frontier_fortresses'
+  | 'standing_army';
+
+export interface TechDoctrineOption {
+  id: TechDoctrineOptionId;
+  groupId: TechDoctrineGroupId;
+  namePt: string;
+  gainSummaryPt: string;
+  tradeoffSummaryPt: string;
+  descriptionPt: string;
+}
+
+export interface TechDoctrineGroup {
+  id: TechDoctrineGroupId;
+  titlePt: string;
+  requiredTech: TechId;
+  descriptionPt: string;
+  options: readonly [TechDoctrineOption, TechDoctrineOption];
+}
+
+export const TECH_DOCTRINE_GROUPS: readonly TechDoctrineGroup[] = [
+  {
+    id: 'agrarian_doctrine',
+    titlePt: 'Doutrina Agrária e Rural',
+    requiredTech: 'agriculture',
+    descriptionPt: 'Defina se o campo prioriza estoques seguros ou rápida colonização de terras.',
+    options: [
+      {
+        id: 'agrarian_granaries',
+        groupId: 'agrarian_doctrine',
+        namePt: 'Celeiros do Reino',
+        gainSummaryPt: '+12% Alimento · +25% estoque alimentar · +15% resiliência climática',
+        tradeoffSummaryPt: 'Abre mão de colonização territorial acelerada',
+        descriptionPt: 'Silos comunitários e reservas estratégicas blindam o reino contra invernos severos.',
+      },
+      {
+        id: 'rural_colonization',
+        groupId: 'agrarian_doctrine',
+        namePt: 'Frentes de Colonização',
+        gainSummaryPt: '+2 Cap. Território · -1t incorporação · +1 crescimento pop.',
+        tradeoffSummaryPt: 'Abre mão de reservas extras de alimento e resiliência climática',
+        descriptionPt: 'Frentes rurais ocupam novas fronteiras com rapidez e impulsionam povoados.',
+      },
+    ],
+  },
+  {
+    id: 'civic_doctrine',
+    titlePt: 'Doutrina Cívica e Administrativa',
+    requiredTech: 'construction',
+    descriptionPt: 'Escolha entre ampliar a malha administrativa ou reduzir custos produtivos das guildas.',
+    options: [
+      {
+        id: 'civic_charters',
+        groupId: 'civic_doctrine',
+        namePt: 'Cartas Municipais',
+        gainSummaryPt: '+3 Cap. Território · +1 Alcance administrativo · +10% Ouro',
+        tradeoffSummaryPt: 'Abre mão de redução de manutenção e bônus industrial das guildas',
+        descriptionPt: 'Prefeituras ganham autonomia para governar regiões extensas e arrecadar tributos.',
+      },
+      {
+        id: 'guild_mastery',
+        groupId: 'civic_doctrine',
+        namePt: 'Ofícios das Guildas',
+        gainSummaryPt: '-12% manutenção de edifícios · +10% Madeira/Pedra · +10% Metal',
+        tradeoffSummaryPt: 'Abre mão de alcance e capacidade territorial administrativa extra',
+        descriptionPt: 'Corporações de ofício otimizam oficinas, estradas e produção de materiais.',
+      },
+    ],
+  },
+  {
+    id: 'academic_doctrine',
+    titlePt: 'Doutrina do Conhecimento',
+    requiredTech: 'academies',
+    descriptionPt: 'Direcione suas Universidades para ciência aplicada ou mecenato acadêmico.',
+    options: [
+      {
+        id: 'applied_engineering',
+        groupId: 'academic_doctrine',
+        namePt: 'Engenharia Aplicada',
+        gainSummaryPt: '+12% Ciência · +12% Minério/Metal · +10% Alimento',
+        tradeoffSummaryPt: 'Abre mão de aceleração máxima de pesquisa e prestígio urbano',
+        descriptionPt: 'Estudos práticos aumentam rendimento de minas, fundições e lavouras.',
+      },
+      {
+        id: 'royal_patronage',
+        groupId: 'academic_doctrine',
+        namePt: 'Mecenato Real',
+        gainSummaryPt: '+20% Ciência · +2 Qualidade Urbana · +10% Ouro comercial',
+        tradeoffSummaryPt: 'Abre mão de bônus produtivos diretos na indústria e lavoura',
+        descriptionPt: 'Bolsas reais atraem sábios, aceleram descobertas e elevam o prestígio das cidades.',
+      },
+    ],
+  },
+  {
+    id: 'defense_doctrine',
+    titlePt: 'Doutrina de Defesa e Poder Territorial',
+    requiredTech: 'military',
+    descriptionPt: 'Defina a estratégia militar do reino: fronteiras fortificadas ou exército móvel permanente.',
+    options: [
+      {
+        id: 'frontier_fortresses',
+        groupId: 'defense_doctrine',
+        namePt: 'Muralhas de Fronteira',
+        gainSummaryPt: '+3 Defesa em fortificações · +1 alcance de vigília · -15% dano em cercos',
+        tradeoffSummaryPt: 'Abre mão de redução de manutenção e poder ofensivo das tropas móveis',
+        descriptionPt: 'Torres, muralhas e bastiões formam linhas defensivas de alta resistência.',
+      },
+      {
+        id: 'standing_army',
+        groupId: 'defense_doctrine',
+        namePt: 'Exército Permanente',
+        gainSummaryPt: '-18% manutenção de tropas · +2 Ataque/Defesa de unidades · +1 alcance suprimento',
+        tradeoffSummaryPt: 'Abre mão de bônus extras em fortificações fixas e torres de vigia',
+        descriptionPt: 'Guarnições profissionais reduzem o custo das tropas e ampliam o alcance logístico.',
+      },
+    ],
+  },
+] as const;
+
+export const TECH_DOCTRINE_GROUP_BY_ID: Record<TechDoctrineGroupId, TechDoctrineGroup> =
+  Object.fromEntries(TECH_DOCTRINE_GROUPS.map((g) => [g.id, g])) as Record<
+    TechDoctrineGroupId,
+    TechDoctrineGroup
+  >;
+
 export interface ResearchState {
   unlocked: TechId[];
   activeTechId: TechId | null;
   progressScience: number;
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
 }
 
 export const TECH_TREE: readonly TechDefinition[] = [
@@ -736,6 +875,8 @@ export interface TechModifiers {
   anchorReachBonus: number;
   expansionTurnReduction: number;
   bonusStorage: number;
+  foodStorageMultiplier: number;
+  climateResilienceBonus: number;
   housingBonus: number;
   foodDemandMultiplier: number;
   popGrowthBonus: number;
@@ -744,54 +885,177 @@ export interface TechModifiers {
   tradeRouteBonus: number;
   militaryCombatBonus: number;
   defenseBonus: number;
+  fortificationDefenseBonus: number;
+  watchtowerRangeBonus: number;
+  siegeDamageReduction: number;
+  supplyReachBonus: number;
   unitMovementBonus: number;
   explorationRangeBonus: number;
 }
 
-export function getTechModifiers(unlocked: TechId[]): TechModifiers {
+export function normalizeChosenDoctrines(
+  raw: unknown
+): Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>> = {};
+  for (const group of TECH_DOCTRINE_GROUPS) {
+    const val = (raw as Record<string, unknown>)[group.id];
+    if (typeof val === 'string' && group.options.some((opt) => opt.id === val)) {
+      result[group.id] = val as TechDoctrineOptionId;
+    }
+  }
+  return result;
+}
+
+export function canChooseDoctrine(
+  research: ResearchState,
+  groupId: TechDoctrineGroupId,
+  optionId: TechDoctrineOptionId
+): { ok: boolean; reasonPt?: string } {
+  const group = TECH_DOCTRINE_GROUP_BY_ID[groupId];
+  if (!group) return { ok: false, reasonPt: 'Doutrina desconhecida.' };
+  if (!group.options.some((o) => o.id === optionId)) {
+    return { ok: false, reasonPt: 'Opção de doutrina inválida.' };
+  }
+  if (!research.unlocked.includes(group.requiredTech)) {
+    const reqName = TECH_BY_ID[group.requiredTech]?.namePt ?? group.requiredTech;
+    return { ok: false, reasonPt: `Requer a pesquisa ${reqName}.` };
+  }
+  const existing = research.chosenDoctrines?.[groupId];
+  if (existing) {
+    const chosenOpt = group.options.find((o) => o.id === existing);
+    return {
+      ok: false,
+      reasonPt: `Doutrina já definida: ${chosenOpt?.namePt ?? existing}.`,
+    };
+  }
+  return { ok: true };
+}
+
+export function chooseResearchDoctrine(
+  research: ResearchState,
+  groupId: TechDoctrineGroupId,
+  optionId: TechDoctrineOptionId
+): { nextResearch: ResearchState; chosen: boolean; messagePt: string } {
+  const check = canChooseDoctrine(research, groupId, optionId);
+  if (!check.ok) {
+    return {
+      nextResearch: research,
+      chosen: false,
+      messagePt: check.reasonPt ?? 'Não foi possível definir esta doutrina.',
+    };
+  }
+  const group = TECH_DOCTRINE_GROUP_BY_ID[groupId];
+  const opt = group.options.find((o) => o.id === optionId)!;
+  return {
+    nextResearch: {
+      ...research,
+      chosenDoctrines: {
+        ...(research.chosenDoctrines ?? {}),
+        [groupId]: optionId,
+      },
+    },
+    chosen: true,
+    messagePt: `Doutrina adotada: ${opt.namePt} (${opt.gainSummaryPt}).`,
+  };
+}
+
+export function estimateTechTurns(
+  costScience: number,
+  scienceNetPerTurn: number,
+  currentProgressScience: number = 0
+): number | null {
+  if (!Number.isFinite(scienceNetPerTurn) || scienceNetPerTurn <= 0) return null;
+  const remaining = Math.max(0, costScience - Math.max(0, currentProgressScience));
+  if (remaining === 0) return 0;
+  return Math.max(1, Math.ceil(remaining / scienceNetPerTurn));
+}
+
+export function getTechModifiers(
+  unlocked: TechId[],
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>
+): TechModifiers {
   const has = (id: TechId) => unlocked.includes(id);
+  const doctrines = chosenDoctrines ?? {};
+  const hasDoc = (groupId: TechDoctrineGroupId, optId: TechDoctrineOptionId) =>
+    has(TECH_DOCTRINE_GROUP_BY_ID[groupId].requiredTech) && doctrines[groupId] === optId;
 
   const foodMultiplier = Number(
-    (
+    Math.min(
+      2.6,
       1 +
-      (has('agriculture') ? 0.4 : 0) +
-      (has('irrigation') ? 0.25 : 0) +
-      (has('crop_rotation') ? 0.25 : 0) +
-      (has('agronomy') ? 0.3 : 0)
+        (has('agriculture') ? 0.4 : 0) +
+        (has('irrigation') ? 0.25 : 0) +
+        (has('crop_rotation') ? 0.25 : 0) +
+        (has('agronomy') ? 0.3 : 0) +
+        (hasDoc('agrarian_doctrine', 'agrarian_granaries') ? 0.12 : 0) +
+        (hasDoc('academic_doctrine', 'applied_engineering') ? 0.1 : 0)
     ).toFixed(4)
   );
 
-  const woodMultiplier = Number((1 + (has('smelting') ? 0.25 : 0)).toFixed(4));
+  const woodMultiplier = Number(
+    Math.min(
+      1.6,
+      1 +
+        (has('smelting') ? 0.25 : 0) +
+        (hasDoc('civic_doctrine', 'guild_mastery') ? 0.1 : 0)
+    ).toFixed(4)
+  );
 
   const stoneOreMultiplier = Number(
-    (1 + (has('mining') ? 0.4 : 0) + (has('smelting') ? 0.2 : 0)).toFixed(4)
+    Math.min(
+      2.0,
+      1 +
+        (has('mining') ? 0.4 : 0) +
+        (has('smelting') ? 0.2 : 0) +
+        (hasDoc('civic_doctrine', 'guild_mastery') ? 0.1 : 0)
+    ).toFixed(4)
   );
 
   const oreBonusMultiplier = Number(
-    (1 + (has('metallurgy') ? 0.3 : 0) + (has('steel_forging') ? 0.35 : 0)).toFixed(4)
+    Math.min(
+      2.0,
+      1 +
+        (has('metallurgy') ? 0.3 : 0) +
+        (has('steel_forging') ? 0.35 : 0) +
+        (hasDoc('academic_doctrine', 'applied_engineering') ? 0.12 : 0)
+    ).toFixed(4)
   );
 
   const metalMultiplier = Number(
-    (1 + (has('smelting') ? 0.25 : 0) + (has('steel_forging') ? 0.35 : 0)).toFixed(4)
+    Math.min(
+      2.0,
+      1 +
+        (has('smelting') ? 0.25 : 0) +
+        (has('steel_forging') ? 0.35 : 0) +
+        (hasDoc('civic_doctrine', 'guild_mastery') ? 0.1 : 0) +
+        (hasDoc('academic_doctrine', 'applied_engineering') ? 0.12 : 0)
+    ).toFixed(4)
   );
 
   const goldMultiplier = Number(
-    (
+    Math.min(
+      2.4,
       1 +
-      (has('barter') ? 0.15 : 0) +
-      (has('trade') ? 0.35 : 0) +
-      (has('guilds') ? 0.25 : 0) +
-      (has('maritime_empire') ? 0.35 : 0)
+        (has('barter') ? 0.15 : 0) +
+        (has('trade') ? 0.35 : 0) +
+        (has('guilds') ? 0.25 : 0) +
+        (has('maritime_empire') ? 0.35 : 0) +
+        (hasDoc('civic_doctrine', 'civic_charters') ? 0.1 : 0) +
+        (hasDoc('academic_doctrine', 'royal_patronage') ? 0.1 : 0)
     ).toFixed(4)
   );
 
   const scienceMultiplier = Number(
-    (
+    Math.min(
+      2.5,
       1 +
-      (has('scouting') ? 0.15 : 0) +
-      (has('cartography') ? 0.2 : 0) +
-      (has('academies') ? 0.35 : 0) +
-      (has('enlightenment') ? 0.45 : 0)
+        (has('scouting') ? 0.15 : 0) +
+        (has('cartography') ? 0.2 : 0) +
+        (has('academies') ? 0.35 : 0) +
+        (has('enlightenment') ? 0.45 : 0) +
+        (hasDoc('academic_doctrine', 'applied_engineering') ? 0.12 : 0) +
+        (hasDoc('academic_doctrine', 'royal_patronage') ? 0.2 : 0)
     ).toFixed(4)
   );
 
@@ -804,10 +1068,21 @@ export function getTechModifiers(unlocked: TechId[]): TechModifiers {
     ).toFixed(4)
   );
 
-  const maintenanceMultiplier = has('urban_planning') ? 0.85 : 1;
+  const maintenanceMultiplier = Number(
+    Math.max(
+      0.7,
+      (has('urban_planning') ? 0.85 : 1) *
+        (hasDoc('civic_doctrine', 'guild_mastery') ? 0.88 : 1)
+    ).toFixed(4)
+  );
 
   const unitUpkeepMultiplier = Number(
-    ((has('militia') ? 0.9 : 1) * (has('fortifications') ? 0.85 : 1)).toFixed(4)
+    Math.max(
+      0.6,
+      (has('militia') ? 0.9 : 1) *
+        (has('fortifications') ? 0.85 : 1) *
+        (hasDoc('defense_doctrine', 'standing_army') ? 0.82 : 1)
+    ).toFixed(4)
   );
 
   const foodDemandMultiplier = Number(
@@ -833,25 +1108,37 @@ export function getTechModifiers(unlocked: TechId[]): TechModifiers {
       (has('engineering') ? 4 : 0) +
       (has('maritime_empire') ? 3 : 0) +
       (has('enlightenment') ? 3 : 0) +
-      (has('urban_planning') ? 4 : 0),
+      (has('urban_planning') ? 4 : 0) +
+      (hasDoc('agrarian_doctrine', 'rural_colonization') ? 2 : 0) +
+      (hasDoc('civic_doctrine', 'civic_charters') ? 3 : 0),
     anchorReachBonus:
       (has('construction') ? 1 : 0) +
       (has('trade') ? 1 : 0) +
       (has('cartography') ? 1 : 0) +
-      (has('engineering') ? 1 : 0),
-    expansionTurnReduction: has('engineering') ? 1 : 0,
+      (has('engineering') ? 1 : 0) +
+      (hasDoc('civic_doctrine', 'civic_charters') ? 1 : 0),
+    expansionTurnReduction:
+      (has('engineering') ? 1 : 0) +
+      (hasDoc('agrarian_doctrine', 'rural_colonization') ? 1 : 0),
     bonusStorage:
       (has('masonry') ? 30 : 0) +
       (has('construction') ? 50 : 0) +
       (has('crop_rotation') ? 40 : 0) +
       (has('engineering') ? 80 : 0),
+    foodStorageMultiplier: hasDoc('agrarian_doctrine', 'agrarian_granaries') ? 1.25 : 1,
+    climateResilienceBonus: hasDoc('agrarian_doctrine', 'agrarian_granaries') ? 0.15 : 0,
     housingBonus:
       (has('irrigation') ? 2 : 0) +
       (has('agronomy') ? 4 : 0) +
       (has('urban_planning') ? 6 : 0),
     foodDemandMultiplier,
-    popGrowthBonus: has('crop_rotation') ? 1 : 0,
-    urbanQualityBonus: (has('academies') ? 2 : 0) + (has('urban_planning') ? 3 : 0),
+    popGrowthBonus:
+      (has('crop_rotation') ? 1 : 0) +
+      (hasDoc('agrarian_doctrine', 'rural_colonization') ? 1 : 0),
+    urbanQualityBonus:
+      (has('academies') ? 2 : 0) +
+      (has('urban_planning') ? 3 : 0) +
+      (hasDoc('academic_doctrine', 'royal_patronage') ? 2 : 0),
     tradeFeeReduction: Number(
       ((has('barter') ? 0.1 : 0) + (has('guilds') ? 0.15 : 0)).toFixed(3)
     ),
@@ -862,12 +1149,17 @@ export function getTechModifiers(unlocked: TechId[]): TechModifiers {
       (has('fortifications') ? 3 : 0) +
       (has('metallurgy') ? 4 : 0) +
       (has('steel_forging') ? 5 : 0) +
-      (has('tactics') ? 6 : 0),
+      (has('tactics') ? 6 : 0) +
+      (hasDoc('defense_doctrine', 'standing_army') ? 2 : 0),
     defenseBonus:
       (has('masonry') ? 1 : 0) +
       (has('militia') ? 2 : 0) +
       (has('fortifications') ? 5 : 0) +
       (has('tactics') ? 4 : 0),
+    fortificationDefenseBonus: hasDoc('defense_doctrine', 'frontier_fortresses') ? 3 : 0,
+    watchtowerRangeBonus: hasDoc('defense_doctrine', 'frontier_fortresses') ? 1 : 0,
+    siegeDamageReduction: hasDoc('defense_doctrine', 'frontier_fortresses') ? 0.15 : 0,
+    supplyReachBonus: hasDoc('defense_doctrine', 'standing_army') ? 1 : 0,
     unitMovementBonus: has('tactics') ? 1 : 0,
     explorationRangeBonus:
       (has('scouting') ? 1 : 0) +

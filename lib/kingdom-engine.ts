@@ -89,13 +89,23 @@ import {
 } from './victory-engine';
 import {
   advanceResearchProgress,
+  chooseResearchDoctrine,
   createInitialResearchState,
+  normalizeChosenDoctrines,
   selectActiveTech,
   TECH_BY_ID,
   type ResearchState,
   type TechDefinition,
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
   type TechId,
 } from './tech-engine';
+import {
+  GAME_RUNTIME_CONFIG,
+  isAutonomousAiEnabled,
+  setAutonomousAiEnabled,
+} from './game-config';
+export { GAME_RUNTIME_CONFIG, isAutonomousAiEnabled, setAutonomousAiEnabled };
 import {
   INCOMPATIBLE_TERRAIN_MESSAGE,
   getHexTerrainAndResource,
@@ -795,6 +805,7 @@ export function getKingdomEconomy(
     resources: state.resources,
     population: state.population,
     unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
     units: state.units,
     assets,
     owner: 'player',
@@ -881,7 +892,8 @@ export function getKingdomProgression(
     'player',
     state.research.unlocked,
     getUnderConstructionKeys(state),
-    state.damagedHexes
+    state.damagedHexes,
+    state.research.chosenDoctrines
   );
   return {
     stage: getKingdomStage({
@@ -903,6 +915,7 @@ export function getKingdomTerritoryCapacity(
     worldState: state.worldState,
     population: state.population,
     unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
     assets,
     owner: 'player',
     underConstructionKeys: getUnderConstructionKeys(state),
@@ -927,6 +940,7 @@ export function evaluateExpansionInKingdom(
     r,
     population: state.population,
     unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
     availableWorkers: econ.population.availableWorkers,
     assets,
     owner: 'player',
@@ -1589,6 +1603,7 @@ export function startExpansionInKingdom(
     r,
     population: state.population,
     unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
     availableWorkers: econ.population.availableWorkers,
     assets,
     owner: 'player',
@@ -1640,6 +1655,29 @@ export function setActiveResearchInKingdom(
     },
     selected: true,
     messagePt: `Pesquisa ativa: ${TECH_BY_ID[techId].namePt}`,
+  };
+}
+
+export function selectResearchDoctrineInKingdom(
+  state: KingdomState,
+  groupId: TechDoctrineGroupId,
+  optionId: TechDoctrineOptionId
+): { nextState: KingdomState; selected: boolean; messagePt: string } {
+  const res = chooseResearchDoctrine(state.research, groupId, optionId);
+  if (!res.chosen) {
+    return {
+      nextState: state,
+      selected: false,
+      messagePt: res.messagePt ?? 'Doutrina indisponível.',
+    };
+  }
+  return {
+    nextState: {
+      ...state,
+      research: res.nextResearch,
+    },
+    selected: true,
+    messagePt: res.messagePt ?? 'Doutrina estratégica adotada.',
   };
 }
 
@@ -2715,6 +2753,7 @@ export function getKingdomMilitaryLogistics(
     assets,
     owner: 'player',
     unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
     roads: state.roads ?? {},
     connectivity: getKingdomRoadSummary(state, assets),
     underConstructionKeys: getUnderConstructionKeys(state),
@@ -2769,6 +2808,8 @@ export function getKingdomHexFortification(
     units: state.units,
     assets,
     defenderTechs: techs,
+    defenderDoctrines: owner === 'player' ? state.research.chosenDoctrines : undefined,
+    roads: state.roads ?? {},
     underConstructionKeys: getUnderConstructionKeys(state),
     damagedHexes: state.damagedHexes,
   });
@@ -3363,7 +3404,8 @@ function advanceDiplomacyTurnStep(params: {
 
 export function advanceKingdomTurn(
   state: KingdomState,
-  assets: HexAssetEntry[]
+  assets: HexAssetEntry[],
+  options?: { autonomousAiEnabled?: boolean }
 ): TurnAdvanceResult {
   if (state.activeEvent) {
     return {
@@ -3382,10 +3424,13 @@ export function advanceKingdomTurn(
       blockedByActiveEvent: true,
     };
   }
+  const aiEnabled = isAutonomousAiEnabled(options?.autonomousAiEnabled);
   const working = state;
 
   const preDipMap = getDiplomacyMapForState(working);
-  const preFactions = syncFactionsFromDiplomacy(working.factions, preDipMap);
+  const preFactions = aiEnabled
+    ? syncFactionsFromDiplomacy(working.factions, preDipMap)
+    : working.factions;
   const cleanActiveEffects = (working.activeEffects ?? []).filter(
     (e) => e.id !== 'eff-war-damage-sync'
   );
@@ -3402,7 +3447,9 @@ export function advanceKingdomTurn(
     activeEffects: cleanActiveEffects,
   };
 
-  const baseResult = processKingdomTurn(workingWithEffects, assets);
+  const baseResult = processKingdomTurn(workingWithEffects, assets, {
+    autonomousAiEnabled: aiEnabled,
+  });
   const capturedFromPlayerKeys = baseResult.conqueredByAiKeys.filter((k) =>
     preTurnPlayerKeys.has(k)
   );
@@ -3428,6 +3475,9 @@ export function advanceKingdomTurn(
   const unlockedByOwner: Partial<Record<HexOwner, TechId[]>> = {
     player: nextState.research.unlocked,
   };
+  const chosenDoctrinesByOwner = {
+    player: nextState.research.chosenDoctrines,
+  };
   const capitalByOwner: Partial<Record<HexOwner, AxialCoord>> = {
     player: nextState.playerCapital ?? { q: 0, r: 0 },
   };
@@ -3447,12 +3497,14 @@ export function advanceKingdomTurn(
     foodDeficitByOwner[f.id] = f.foodDeficitTurns ?? 0;
   }
 
-  // Military 2.0: Supply lines & attrition across units
+  // Military 2.0: Supply lines & attrition across units (player-only when autonomous AI is suspended)
   const supplyStep = applySupplyConsequencesToUnits({
     units: nextState.units,
     worldState: nextState.worldState,
     assets,
     unlockedTechsByOwner: unlockedByOwner,
+    chosenDoctrinesByOwner,
+    ownersFilter: aiEnabled ? undefined : new Set<HexOwner>(['player']),
     roads: nextState.roads ?? {},
     connectivity: roadConn,
     underConstructionKeys: underKeys,
@@ -3483,72 +3535,81 @@ export function advanceKingdomTurn(
     damagedHexes: recoveredDamagedHexes,
   };
 
-  // Interfaction Trade: Settle international routes
-  const econForCaps = getKingdomEconomy(nextState, assets);
-  const tradeStep = advanceInterfactionTradeTurn({
-    tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
-    worldState: nextState.worldState,
-    assets,
-    units: nextState.units,
-    playerGold: nextState.worldState.cash,
-    playerResources: nextState.resources,
-    playerCaps: econForCaps.storageCaps,
-    factions: nextState.factions,
-    unlockedTechs: nextState.research.unlocked,
-    currentTurn: nextState.turn,
-    diplomacyByFactionId: dipCtx,
-    underConstructionKeys: underKeys,
-    roadConnectivity: econForCaps.roadConnectivity,
-    roads: nextState.roads ?? {},
-    season: nextState.calendar.season,
-    weather: nextState.climateWeather,
-  });
+  let tradeStepSummaryPt: string | null = null;
+  let dipMessagesPt: string[] = [];
+  let effectiveDipMap = preDipMap;
 
-  nextState = {
-    ...nextState,
-    interfactionTrade: tradeStep.nextTradeState,
-    resources: tradeStep.nextPlayerResources,
-    worldState: {
-      ...nextState.worldState,
-      cash: tradeStep.nextPlayerGold,
-    },
-    factions: tradeStep.nextFactions,
-  };
+  if (aiEnabled) {
+    // Interfaction Trade: Settle international routes
+    const econForCaps = getKingdomEconomy(nextState, assets);
+    const tradeStep = advanceInterfactionTradeTurn({
+      tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
+      worldState: nextState.worldState,
+      assets,
+      units: nextState.units,
+      playerGold: nextState.worldState.cash,
+      playerResources: nextState.resources,
+      playerCaps: econForCaps.storageCaps,
+      factions: nextState.factions,
+      unlockedTechs: nextState.research.unlocked,
+      currentTurn: nextState.turn,
+      diplomacyByFactionId: dipCtx,
+      underConstructionKeys: underKeys,
+      roadConnectivity: econForCaps.roadConnectivity,
+      roads: nextState.roads ?? {},
+      season: nextState.calendar.season,
+      weather: nextState.climateWeather,
+    });
+    tradeStepSummaryPt = tradeStep.nextTradeState.lastTurnSummaryPt ?? null;
 
-  // Diplomacy 2.0: Reparations, AI aggression sync, border pressure & trust updates
-  const dipStep = advanceDiplomacyTurnStep({
-    worldState: nextState.worldState,
-    assets,
-    units: nextState.units,
-    playerUnlockedTechs: nextState.research.unlocked,
-    playerGold: nextState.worldState.cash,
-    factions: nextState.factions,
-    diplomacyMap: preDipMap,
-    goodwillGainByFactionId: tradeStep.goodwillGainByFactionId,
-    conqueredByAiKeys: capturedFromPlayerKeys,
-    preTurnFactions: preFactions,
-    damagedHexes: nextState.damagedHexes ?? {},
-    tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
-    turn: nextState.turn,
-    underConstructionKeys: underKeys,
-  });
+    nextState = {
+      ...nextState,
+      interfactionTrade: tradeStep.nextTradeState,
+      resources: tradeStep.nextPlayerResources,
+      worldState: {
+        ...nextState.worldState,
+        cash: tradeStep.nextPlayerGold,
+      },
+      factions: tradeStep.nextFactions,
+    };
 
-  nextState = {
-    ...nextState,
-    diplomacyByFactionId: dipStep.nextMap,
-    factions: dipStep.nextFactions,
-    worldState: {
-      ...nextState.worldState,
-      cash: dipStep.nextPlayerGold,
-    },
-    damagedHexes: dipStep.nextDamagedHexes,
-    interfactionTrade: dipStep.nextTradeState,
-  };
+    // Diplomacy 2.0: Reparations, AI aggression sync, border pressure & trust updates
+    const dipStep = advanceDiplomacyTurnStep({
+      worldState: nextState.worldState,
+      assets,
+      units: nextState.units,
+      playerUnlockedTechs: nextState.research.unlocked,
+      playerGold: nextState.worldState.cash,
+      factions: nextState.factions,
+      diplomacyMap: preDipMap,
+      goodwillGainByFactionId: tradeStep.goodwillGainByFactionId,
+      conqueredByAiKeys: capturedFromPlayerKeys,
+      preTurnFactions: preFactions,
+      damagedHexes: nextState.damagedHexes ?? {},
+      tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
+      turn: nextState.turn,
+      underConstructionKeys: underKeys,
+    });
+    dipMessagesPt = dipStep.messagesPt;
+    effectiveDipMap = dipStep.nextMap;
+
+    nextState = {
+      ...nextState,
+      diplomacyByFactionId: dipStep.nextMap,
+      factions: dipStep.nextFactions,
+      worldState: {
+        ...nextState.worldState,
+        cash: dipStep.nextPlayerGold,
+      },
+      damagedHexes: dipStep.nextDamagedHexes,
+      interfactionTrade: dipStep.nextTradeState,
+    };
+  }
 
   // Victory / Defeat Evaluation with turn streak progression
   const finalEcon = getKingdomEconomy(nextState, assets);
   const victorySnapshots: VictoryDiplomacySnapshot[] = nextState.factions.map((f) => {
-    const dip = dipStep.nextMap[f.id];
+    const dip = effectiveDipMap[f.id];
     return {
       factionId: f.id,
       stance: dip.stance,
@@ -3585,14 +3646,14 @@ export function advanceKingdomTurn(
   });
 
   const extraHeadlines: string[] = [];
-  if (tradeStep.nextTradeState.lastTurnSummaryPt) {
-    extraHeadlines.push(tradeStep.nextTradeState.lastTurnSummaryPt);
+  if (tradeStepSummaryPt) {
+    extraHeadlines.push(tradeStepSummaryPt);
   }
   if (supplyStep.attritionMessagesPt.length > 0) {
     extraHeadlines.push(supplyStep.attritionMessagesPt[0]);
   }
-  if (dipStep.messagesPt.length > 0) {
-    extraHeadlines.push(dipStep.messagesPt[0]);
+  if (dipMessagesPt.length > 0) {
+    extraHeadlines.push(dipMessagesPt[0]);
   }
   if (victorySnap.status !== 'ongoing' && victorySnap.headlinePt) {
     extraHeadlines.push(victorySnap.headlinePt);
@@ -3837,7 +3898,16 @@ export function deserializeKingdomState(
           : 0,
       research:
         parsed.research && Array.isArray(parsed.research.unlocked)
-          ? parsed.research
+          ? {
+              unlocked: parsed.research.unlocked,
+              activeTechId: parsed.research.activeTechId ?? null,
+              progressScience:
+                typeof parsed.research.progressScience === 'number' &&
+                Number.isFinite(parsed.research.progressScience)
+                  ? Math.max(0, parsed.research.progressScience)
+                  : 0,
+              chosenDoctrines: normalizeChosenDoctrines(parsed.research.chosenDoctrines),
+            }
           : createInitialResearchState(),
       units: Array.isArray(parsed.units) ? parsed.units : [],
       factions: syncedFactions,

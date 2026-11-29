@@ -45,6 +45,12 @@ test('resolveEnvironmentalQualityBudget scales smoothly across desktop, mobile, 
   assert.ok(mobileBal.maxRainStreaks > mobileLow.maxRainStreaks);
   assert.ok(desktop.maxWaterRipples > mobileBal.maxWaterRipples);
   assert.ok(mobileBal.maxSmoke > mobileLow.maxSmoke);
+  assert.ok(desktop.maxWorkers > mobileBal.maxWorkers);
+  assert.ok(mobileBal.maxWorkers > mobileLow.maxWorkers);
+  assert.ok(desktop.maxCitizens > mobileLow.maxCitizens);
+  assert.ok(desktop.maxCarts > mobileLow.maxCarts);
+  assert.ok(desktop.maxBoats > mobileLow.maxBoats);
+  assert.ok(desktop.livingCullDistance > mobileLow.livingCullDistance);
   assert.equal(desktop.waterShaderDetail, 2);
   assert.equal(mobileLow.waterShaderDetail, 1);
   assert.equal(software.waterShaderDetail, 1);
@@ -56,6 +62,11 @@ test('resolveEnvAnimationFlags separates reduceAnimations and reduceEffects clea
   assert.equal(normal.animateFoliage, true);
   assert.equal(normal.showWeatherParticles, true);
   assert.equal(normal.showSmoke, true);
+  assert.equal(normal.animateBuildingMechanisms, true);
+  assert.equal(normal.animateLivingAgents, true);
+  assert.equal(normal.animateBoats, true);
+  assert.equal(normal.showWorkEffects, true);
+  assert.equal(normal.showForgeGlow, true);
 
   const noAnim = resolveEnvAnimationFlags({ reduceAnimations: true, reduceEffects: false });
   assert.equal(noAnim.animateWater, false);
@@ -66,6 +77,11 @@ test('resolveEnvAnimationFlags separates reduceAnimations and reduceEffects clea
   assert.equal(noAnim.showLightOrbs, true);
   assert.equal(noAnim.animateLightFlicker, false);
   assert.equal(noAnim.showBurstEffects, true);
+  assert.equal(noAnim.animateBuildingMechanisms, false);
+  assert.equal(noAnim.animateLivingAgents, false);
+  assert.equal(noAnim.animateBoats, false);
+  assert.equal(noAnim.showWorkEffects, false);
+  assert.equal(noAnim.showForgeGlow, true);
 
   const noFx = resolveEnvAnimationFlags({ reduceAnimations: false, reduceEffects: true });
   assert.equal(noFx.animateWater, true);
@@ -77,6 +93,11 @@ test('resolveEnvAnimationFlags separates reduceAnimations and reduceEffects clea
   assert.equal(noFx.showSmoke, false);
   assert.equal(noFx.showLightOrbs, false);
   assert.equal(noFx.showBurstEffects, false);
+  assert.equal(noFx.animateBuildingMechanisms, true);
+  assert.equal(noFx.animateLivingAgents, true);
+  assert.equal(noFx.animateBoats, true);
+  assert.equal(noFx.showWorkEffects, false);
+  assert.equal(noFx.showForgeGlow, false);
 });
 
 test('computeShouldAnimateAtRest keeps idle loop running on playing/title unless hidden or both reduced', () => {

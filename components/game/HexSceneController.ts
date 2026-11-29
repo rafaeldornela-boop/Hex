@@ -84,6 +84,15 @@ import {
   type EnvQualityBudget,
   type WaterTileMetadata,
 } from '@/lib/env-animation-engine';
+import type {
+  BuildingOperationVisualInput,
+  ConstructionProgressInput,
+  ConstructionVisualState,
+} from '@/lib/living-world-engine';
+import {
+  LivingWorldLayer,
+  createConstructionStageMaterialVariant,
+} from './LivingWorldLayer';
 
 export type GameModeState = 'title' | 'playing' | 'paused';
 export type BuilderToolMode = 'expand' | 'build' | 'road' | 'demolish' | 'command';
@@ -940,6 +949,11 @@ export class HexSceneController {
       ironClan: THREE.Material | THREE.Material[];
       azureLeague: THREE.Material | THREE.Material[];
       underConstruction: THREE.Material | THREE.Material[];
+      constructionStages: [
+        THREE.Material | THREE.Material[],
+        THREE.Material | THREE.Material[],
+        THREE.Material | THREE.Material[],
+      ];
     }
   >();
   private loadingPromises = new Map<string, Promise<THREE.Group>>();
@@ -953,6 +967,9 @@ export class HexSceneController {
       group: THREE.Group;
       buildingGroup: THREE.Group;
       upgradeGroup: THREE.Group | null;
+      constructionGroup: THREE.Group | null;
+      mechanismGroup: THREE.Group | null;
+      constructionSig: string;
       structureIndex: number;
       orientation: number;
       owner: HexOwner;
@@ -962,6 +979,10 @@ export class HexSceneController {
       baseTerrainAsset?: string;
     }
   >();
+  private livingWorld!: LivingWorldLayer;
+  private activeConstructions: ConstructionProgressInput[] = [];
+  private buildingOperationsByKey: Record<string, BuildingOperationVisualInput> = {};
+  private lastLivingWorldSig = '';
   private seasonalTerrainMats = new Map<string, THREE.Material | THREE.Material[]>();
   private terrainInstanceEntries: Array<{
     im: THREE.InstancedMesh;
@@ -2065,6 +2086,13 @@ export class HexSceneController {
     this.bannersMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.bannersMesh);
 
+    // Living World 1.0: Progressive construction, animated mechanisms, pooled workers/urban life/boats
+    this.livingWorld = new LivingWorldLayer(
+      this.scene,
+      this.envBudget,
+      this.quality.shadowsEnabled
+    );
+
     // Asset loader (shared cache across all placed tiles)
     THREE.Cache.enabled = true;
     this.gltfLoader = new GLTFLoader();
@@ -2780,12 +2808,18 @@ export class HexSceneController {
               const ownedMat = isHarborOrWatermill
                 ? createBuildingWaterMaterialVariant(mat, assetName === 'building-watermill')
                 : mat;
+              const stageBaseYLocal = getBuildingBaseSurfaceY(assetName) + 0.005;
               this.ownerMaterialPairs.set(matKey, {
                 owned: ownedMat,
                 neutral: createTintedMaterialVariant(ownedMat, 0x8fa7be, 0.1),
                 ironClan: createTintedMaterialVariant(ownedMat, 0xf2b5b5, 0.02),
                 azureLeague: createTintedMaterialVariant(ownedMat, 0xb5d0f2, 0.02),
                 underConstruction: createTintedMaterialVariant(mat, 0xfcd34d, 0.2, 0.58),
+                constructionStages: [
+                  createConstructionStageMaterialVariant(ownedMat, 0, stageBaseYLocal),
+                  createConstructionStageMaterialVariant(ownedMat, 1, stageBaseYLocal),
+                  createConstructionStageMaterialVariant(ownedMat, 2, stageBaseYLocal),
+                ],
               });
             }
           });
@@ -2809,7 +2843,8 @@ export class HexSceneController {
   private applyOwnerMaterials(
     group: THREE.Object3D,
     owner: HexOwner,
-    underConstruction = false
+    underConstruction = false,
+    constructionStageIndex?: 0 | 1 | 2
   ) {
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -2818,8 +2853,12 @@ export class HexSceneController {
         if (!matKey) return;
         const pair = this.ownerMaterialPairs.get(matKey);
         if (!pair) return;
-        if (underConstruction) mesh.material = pair.underConstruction;
-        else if (owner === 'player') mesh.material = pair.owned;
+        if (underConstruction) {
+          mesh.material =
+            constructionStageIndex !== undefined
+              ? pair.constructionStages[constructionStageIndex]
+              : pair.underConstruction;
+        } else if (owner === 'player') mesh.material = pair.owned;
         else if (owner === 'iron_clan') mesh.material = pair.ironClan;
         else if (owner === 'azure_league') mesh.material = pair.azureLeague;
         else mesh.material = pair.neutral;
@@ -3105,7 +3144,14 @@ export class HexSceneController {
       assetName === 'building-port' ||
       assetName === 'building-house' ||
       assetName === 'building-village' ||
-      assetName === 'unit-mansion';
+      assetName === 'unit-mansion' ||
+      assetName === 'building-wizard-tower' ||
+      assetName === 'building-tower' ||
+      assetName === 'building-wall' ||
+      assetName === 'building-walls' ||
+      assetName === 'unit-wall-tower' ||
+      assetName === 'building-archery' ||
+      assetName === 'building-castle';
     if (level <= 1 && !hasLanternBaseline && !hasCustomTierEvolution && modules.length === 0) {
       return null;
     }
@@ -3513,14 +3559,17 @@ export class HexSceneController {
         );
         const vanePost = new THREE.Mesh(vanePostGeo, this.upgradeDarkMetalMat);
         vanePost.position.set(0.25, yBase + 0.12, 0.12);
+        const vaneHub = new THREE.Group();
+        vaneHub.name = 'lw-aux-spinner';
+        vaneHub.userData.spinAxis = 'z';
+        vaneHub.position.set(0.25, yBase + 0.22, 0.138);
         const bladeA = new THREE.Mesh(vaneCrossGeo, this.upgradeCanvasMat);
-        bladeA.position.set(0.25, yBase + 0.22, 0.138);
         bladeA.rotation.z = Math.PI / 4;
         const bladeB = new THREE.Mesh(vaneCrossGeo, this.upgradeCanvasMat);
-        bladeB.position.set(0.25, yBase + 0.22, 0.138);
         bladeB.rotation.z = -Math.PI / 4;
+        vaneHub.add(bladeA, bladeB);
 
-        group.add(barn, barnRoof, barnWin, vanePost, bladeA, bladeB);
+        group.add(barn, barnRoof, barnWin, vanePost, vaneHub);
       }
 
       return group;
@@ -3588,19 +3637,22 @@ export class HexSceneController {
         tower.position.set(-0.22, yBase + 0.125, -0.17);
         const cap = new THREE.Mesh(capGeo, this.upgradeRoofMat);
         cap.position.set(-0.22, yBase + 0.305, -0.17);
+        const auxSailHub = new THREE.Group();
+        auxSailHub.name = 'lw-aux-spinner';
+        auxSailHub.userData.spinAxis = 'z';
+        auxSailHub.position.set(-0.22, yBase + 0.24, -0.085);
         const sail1 = new THREE.Mesh(sailGeo, this.upgradeCanvasMat);
-        sail1.position.set(-0.22, yBase + 0.24, -0.085);
         sail1.rotation.z = Math.PI / 4;
         const sail2 = new THREE.Mesh(sailGeo, this.upgradeCanvasMat);
-        sail2.position.set(-0.22, yBase + 0.24, -0.085);
         sail2.rotation.z = -Math.PI / 4;
+        auxSailHub.add(sail1, sail2);
         const finialGeo = this.getSharedUpgradeGeo(
           'mod-finial-sm',
           () => new THREE.OctahedronGeometry(0.024, 0)
         );
         const crest = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
         crest.position.set(-0.22, yBase + 0.375, -0.17);
-        group.add(tower, cap, sail1, sail2, crest);
+        group.add(tower, cap, auxSailHub, crest);
       }
 
       return group;
@@ -3638,16 +3690,29 @@ export class HexSceneController {
         );
         const pier = new THREE.Mesh(pierGeo, this.upgradeStoneMat);
         pier.position.set(0.24, yBase + 0.035, -0.04);
+        const paddleGeo = this.getSharedUpgradeGeo(
+          'wm-wheel-paddle',
+          () => new THREE.BoxGeometry(0.044, 0.205, 0.016)
+        );
+        const dblWheelHub = new THREE.Group();
+        dblWheelHub.name = 'lw-aux-spinner';
+        dblWheelHub.userData.spinAxis = 'x';
+        dblWheelHub.position.set(0.32, yBase + 0.095, -0.04);
         const wheelOuter = new THREE.Mesh(wheelRimGeo, this.upgradeTimberMat);
-        wheelOuter.position.set(0.32, yBase + 0.095, 0.02);
+        wheelOuter.position.set(0, 0, 0.06);
         wheelOuter.rotation.z = Math.PI / 2;
         const wheelInner = new THREE.Mesh(wheelRimGeo, this.upgradeTimberMat);
-        wheelInner.position.set(0.32, yBase + 0.095, -0.1);
+        wheelInner.position.set(0, 0, -0.06);
         wheelInner.rotation.z = Math.PI / 2;
         const hub = new THREE.Mesh(hubGeo, this.upgradeDarkMetalMat);
-        hub.position.set(0.32, yBase + 0.095, -0.04);
         hub.rotation.z = Math.PI / 2;
-        group.add(pier, wheelOuter, wheelInner, hub);
+        const paddleA = new THREE.Mesh(paddleGeo, this.upgradeDarkMetalMat);
+        paddleA.position.set(0, 0, 0.06);
+        const paddleB = new THREE.Mesh(paddleGeo, this.upgradeDarkMetalMat);
+        paddleB.position.set(0, 0, 0.06);
+        paddleB.rotation.x = Math.PI / 2;
+        dblWheelHub.add(wheelOuter, wheelInner, hub, paddleA, paddleB);
+        group.add(pier, dblWheelHub);
       }
 
       if (level >= 3) {
@@ -3743,13 +3808,17 @@ export class HexSceneController {
         const shedWin = new THREE.Mesh(winGeo, this.commerceGoldGlowMat);
         shedWin.position.set(0.24, yBase + 0.068, -0.068);
 
+        const cranePivot = new THREE.Group();
+        cranePivot.name = 'lw-port-crane';
+        cranePivot.position.set(0.22, yBase, 0.21);
         const mast = new THREE.Mesh(craneMastGeo, this.upgradeTimberMat);
-        mast.position.set(0.22, yBase + 0.11, 0.21);
+        mast.position.set(0, 0.11, 0);
         const boom = new THREE.Mesh(craneBoomGeo, this.upgradeDarkMetalMat);
-        boom.position.set(0.26, yBase + 0.2, 0.25);
+        boom.position.set(0.04, 0.2, 0.04);
         boom.rotation.z = 0.28;
         boom.rotation.y = -0.35;
-        group.add(deck, shed, shedRoof, shedWin, mast, boom);
+        cranePivot.add(mast, boom);
+        group.add(deck, shed, shedRoof, shedWin, cranePivot);
       }
 
       if (level >= 3) {
@@ -4621,6 +4690,525 @@ export class HexSceneController {
         logTop.position.set(0.21, yBase + 0.068, 0.155);
 
         group.add(wing, wingRoof, sawWheel, w1, w2, logTop);
+      }
+
+      return group;
+    }
+
+    // ==================== UNIVERSIDADE: EVOLUÇÃO VISUAL PROGRESSIVA (NV I–III) ====================
+    if (assetName === 'building-wizard-tower') {
+      const courtGeo = this.getSharedUpgradeGeo(
+        'univ-court-pad',
+        () => new THREE.CylinderGeometry(0.39, 0.42, 0.036, 6)
+      );
+      const court = new THREE.Mesh(courtGeo, this.upgradeStoneMat);
+      court.position.set(0, plinthY + 0.015, 0);
+      group.add(court);
+
+      // Nv. I+: Marco acadêmico no pátio + pódio de estudos
+      const podiumGeo = this.getSharedUpgradeGeo(
+        'univ-podium',
+        () => new THREE.CylinderGeometry(0.034, 0.044, 0.075, 6)
+      );
+      const crystalGeo = this.getSharedUpgradeGeo(
+        'univ-crystal',
+        () => new THREE.OctahedronGeometry(0.034, 0)
+      );
+      const podium = new THREE.Mesh(podiumGeo, this.upgradeStoneMat);
+      podium.position.set(0.22, yBase + 0.038, 0.16);
+      const crystal = new THREE.Mesh(crystalGeo, this.arcaneBeaconGlowMat);
+      crystal.position.set(0.22, yBase + 0.098, 0.16);
+      group.add(podium, crystal);
+
+      // Nv. II+: Ala de leitura colegiada, claustro de pedra e janelas arcanas
+      if (level >= 2) {
+        const wingGeo = this.getSharedUpgradeGeo(
+          'univ-wing-body',
+          () => new THREE.BoxGeometry(0.19, 0.135, 0.145)
+        );
+        const wingRoofGeo = this.getSharedUpgradeGeo(
+          'univ-wing-roof',
+          () => new THREE.ConeGeometry(0.145, 0.095, 4)
+        );
+        const wing = new THREE.Mesh(wingGeo, this.upgradeStoneMat);
+        wing.position.set(-0.23, yBase + 0.068, -0.08);
+        const wingRoof = new THREE.Mesh(wingRoofGeo, this.upgradeRoofMat);
+        wingRoof.position.set(-0.23, yBase + 0.182, -0.08);
+        wingRoof.rotation.y = Math.PI / 4;
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'univ-win',
+          () => new THREE.BoxGeometry(0.036, 0.056, 0.016)
+        );
+        const w1 = new THREE.Mesh(winGeo, this.arcaneBeaconGlowMat);
+        w1.position.set(-0.23, yBase + 0.075, -0.005);
+        const w2 = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        w2.position.set(-0.132, yBase + 0.075, -0.08);
+        w2.rotation.y = Math.PI / 2;
+
+        const archGeo = this.getSharedUpgradeGeo(
+          'univ-arch-pillar',
+          () => new THREE.CylinderGeometry(0.018, 0.022, 0.11, 6)
+        );
+        const p1 = new THREE.Mesh(archGeo, this.upgradeStoneMat);
+        p1.position.set(0.18, yBase + 0.055, -0.18);
+        const p2 = new THREE.Mesh(archGeo, this.upgradeStoneMat);
+        p2.position.set(0.28, yBase + 0.055, -0.1);
+        group.add(wing, wingRoof, w1, w2, p1, p2);
+      }
+
+      // Nv. III: Grande Universidade — pavilhão com cúpula dourada, anel astral e pináculo luminoso
+      if (level >= 3) {
+        const hallGeo = this.getSharedUpgradeGeo(
+          'univ-lv3-hall',
+          () => new THREE.CylinderGeometry(0.095, 0.108, 0.175, 8)
+        );
+        const domeGeo = this.getSharedUpgradeGeo(
+          'univ-lv3-dome',
+          () => new THREE.SphereGeometry(0.095, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55)
+        );
+        const ringGeo = this.getSharedUpgradeGeo(
+          'univ-lv3-ring',
+          () => new THREE.TorusGeometry(0.072, 0.011, 6, 12)
+        );
+        const hall = new THREE.Mesh(hallGeo, this.upgradeStoneMat);
+        hall.position.set(0.24, yBase + 0.088, -0.14);
+        const dome = new THREE.Mesh(domeGeo, this.upgradeGoldMat);
+        dome.position.set(0.24, yBase + 0.174, -0.14);
+        const ring = new THREE.Mesh(ringGeo, this.upgradeGoldMat);
+        ring.position.set(0, yBase + 0.48, 0);
+        ring.rotation.x = Math.PI / 2;
+        const spireOrb = new THREE.Mesh(crystalGeo, this.arcaneBeaconGlowMat);
+        spireOrb.scale.setScalar(1.35);
+        spireOrb.position.set(0, yBase + 0.55, 0);
+        group.add(hall, dome, ring, spireOrb);
+      }
+
+      return group;
+    }
+
+    // ==================== TORRE DE GUARDA: VIGILÂNCIA NV I–III ====================
+    if (assetName === 'building-tower') {
+      // Nv. I+: colar de paliçada baixa + estaca de vigia
+      const baseRingGeo = this.getSharedUpgradeGeo(
+        'tower-base-ring',
+        () => new THREE.CylinderGeometry(0.28, 0.31, 0.036, 6)
+      );
+      const baseRing = new THREE.Mesh(baseRingGeo, this.upgradeStoneMat);
+      baseRing.position.set(0, plinthY + 0.014, 0);
+      group.add(baseRing);
+
+      const postGeo = this.getSharedUpgradeGeo(
+        'tower-stake',
+        () => new THREE.CylinderGeometry(0.016, 0.02, 0.11, 5)
+      );
+      for (const [sx, sz] of [
+        [0.22, 0.14],
+        [-0.22, 0.14],
+        [0.22, -0.14],
+        [-0.22, -0.14],
+      ] as Array<[number, number]>) {
+        const stake = new THREE.Mesh(postGeo, level >= 2 ? this.upgradeStoneMat : this.upgradeTimberMat);
+        stake.position.set(sx, yBase + 0.055, sz);
+        group.add(stake);
+      }
+
+      // Nv. II+: parapeito de pedra elevado + guarita lateral de observação
+      if (level >= 2) {
+        const collarGeo = this.getSharedUpgradeGeo(
+          'tower-lv2-collar',
+          () => new THREE.CylinderGeometry(0.165, 0.185, 0.068, 6)
+        );
+        const collar = new THREE.Mesh(collarGeo, this.upgradeStoneMat);
+        collar.position.set(0, yBase + 0.25, 0);
+
+        const bannerPoleGeo = this.getSharedUpgradeGeo(
+          'def-banner-pole',
+          () => new THREE.CylinderGeometry(0.008, 0.01, 0.22, 5)
+        );
+        const bannerClothGeo = this.getSharedUpgradeGeo(
+          'def-banner-cloth',
+          () => new THREE.BoxGeometry(0.075, 0.052, 0.01)
+        );
+        const pole = new THREE.Mesh(bannerPoleGeo, this.upgradeTimberMat);
+        pole.position.set(0.14, yBase + 0.34, 0.06);
+        const cloth = new THREE.Mesh(bannerClothGeo, this.upgradeRoofMat);
+        cloth.position.set(0.175, yBase + 0.41, 0.06);
+        group.add(collar, pole, cloth);
+      }
+
+      // Nv. III: Atalaia de pedra com braseiro de sinalização no topo
+      if (level >= 3) {
+        const crownGeo = this.getSharedUpgradeGeo(
+          'tower-lv3-crown',
+          () => new THREE.CylinderGeometry(0.145, 0.155, 0.085, 6)
+        );
+        const bowlGeo = this.getSharedUpgradeGeo(
+          'def-brazier-bowl',
+          () => new THREE.CylinderGeometry(0.052, 0.036, 0.032, 6)
+        );
+        const flameGeo = this.getSharedUpgradeGeo(
+          'def-brazier-flame',
+          () => new THREE.SphereGeometry(0.034, 6, 5)
+        );
+        const crown = new THREE.Mesh(crownGeo, this.upgradeStoneMat);
+        crown.position.set(0, yBase + 0.37, 0);
+        const bowl = new THREE.Mesh(bowlGeo, this.upgradeDarkMetalMat);
+        bowl.position.set(0, yBase + 0.43, 0);
+        const flame = new THREE.Mesh(flameGeo, this.upgradeEmberMat);
+        flame.position.set(0, yBase + 0.46, 0);
+        group.add(crown, bowl, flame);
+      }
+
+      return group;
+    }
+
+    // ==================== PALIÇADA: PERÍMETRO INICIAL NV I–III ====================
+    if (assetName === 'building-wall') {
+      const stakeGeo = this.getSharedUpgradeGeo(
+        'palisade-stake',
+        () => new THREE.ConeGeometry(0.022, 0.14, 5)
+      );
+      for (const sx of [-0.22, -0.11, 0.11, 0.22]) {
+        const s = new THREE.Mesh(stakeGeo, this.upgradeTimberMat);
+        s.position.set(sx, yBase + 0.07, 0.16);
+        group.add(s);
+      }
+
+      if (level >= 2) {
+        const postGeo = this.getSharedUpgradeGeo(
+          'palisade-guard-post',
+          () => new THREE.BoxGeometry(0.095, 0.175, 0.095)
+        );
+        const capGeo = this.getSharedUpgradeGeo(
+          'palisade-guard-cap',
+          () => new THREE.ConeGeometry(0.082, 0.068, 4)
+        );
+        for (const px of [-0.26, 0.26]) {
+          const post = new THREE.Mesh(postGeo, this.upgradeTimberMat);
+          post.position.set(px, yBase + 0.088, 0);
+          const cap = new THREE.Mesh(capGeo, this.upgradeRoofMat);
+          cap.position.set(px, yBase + 0.208, 0);
+          cap.rotation.y = Math.PI / 4;
+          group.add(post, cap);
+        }
+      }
+
+      if (level >= 3) {
+        const baseWallGeo = this.getSharedUpgradeGeo(
+          'palisade-lv3-stone-base',
+          () => new THREE.BoxGeometry(0.54, 0.075, 0.14)
+        );
+        const baseWall = new THREE.Mesh(baseWallGeo, this.upgradeStoneMat);
+        baseWall.position.set(0, yBase + 0.038, 0);
+        const torchGeo = this.getSharedUpgradeGeo(
+          'def-brazier-flame',
+          () => new THREE.SphereGeometry(0.034, 6, 5)
+        );
+        const t1 = new THREE.Mesh(torchGeo, this.nightLanternGlowMat);
+        t1.scale.setScalar(0.75);
+        t1.position.set(-0.26, yBase + 0.25, 0.04);
+        const t2 = new THREE.Mesh(torchGeo, this.nightLanternGlowMat);
+        t2.scale.setScalar(0.75);
+        t2.position.set(0.26, yBase + 0.25, 0.04);
+        group.add(baseWall, t1, t2);
+      }
+
+      return group;
+    }
+
+    // ==================== MURALHA: FORTIFICAÇÃO PESADA NV I–III ====================
+    if (assetName === 'building-walls') {
+      const curbGeo = this.getSharedUpgradeGeo(
+        'walls-stone-plinth',
+        () => new THREE.CylinderGeometry(0.39, 0.42, 0.04, 6)
+      );
+      const curb = new THREE.Mesh(curbGeo, this.upgradeStoneMat);
+      curb.position.set(0, plinthY + 0.016, 0);
+      group.add(curb);
+
+      // Nv. II+: torres de flanco em pedra + parapeito ameado
+      if (level >= 2) {
+        const flankGeo = this.getSharedUpgradeGeo(
+          'walls-flank-turret',
+          () => new THREE.CylinderGeometry(0.078, 0.09, 0.25, 6)
+        );
+        const rimGeo = this.getSharedUpgradeGeo(
+          'walls-flank-rim',
+          () => new THREE.CylinderGeometry(0.092, 0.084, 0.036, 6)
+        );
+        for (const fx of [-0.27, 0.27]) {
+          const flank = new THREE.Mesh(flankGeo, this.upgradeStoneMat);
+          flank.position.set(fx, yBase + 0.125, -0.02);
+          const rim = new THREE.Mesh(rimGeo, this.upgradeDarkMetalMat);
+          rim.position.set(fx, yBase + 0.26, -0.02);
+          group.add(flank, rim);
+        }
+      }
+
+      // Nv. III: Muralha dupla com reforço de ferro, portão blindado e braseiros
+      if (level >= 3) {
+        const parapetGeo = this.getSharedUpgradeGeo(
+          'walls-lv3-parapet',
+          () => new THREE.BoxGeometry(0.56, 0.09, 0.15)
+        );
+        const parapet = new THREE.Mesh(parapetGeo, this.upgradeStoneMat);
+        parapet.position.set(0, yBase + 0.21, -0.02);
+        const ironBandGeo = this.getSharedUpgradeGeo(
+          'walls-lv3-iron-band',
+          () => new THREE.BoxGeometry(0.57, 0.026, 0.16)
+        );
+        const ironBand = new THREE.Mesh(ironBandGeo, this.upgradeDarkMetalMat);
+        ironBand.position.set(0, yBase + 0.265, -0.02);
+
+        const flameGeo = this.getSharedUpgradeGeo(
+          'def-brazier-flame',
+          () => new THREE.SphereGeometry(0.034, 6, 5)
+        );
+        const b1 = new THREE.Mesh(flameGeo, this.upgradeEmberMat);
+        b1.position.set(-0.27, yBase + 0.295, -0.02);
+        const b2 = new THREE.Mesh(flameGeo, this.upgradeEmberMat);
+        b2.position.set(0.27, yBase + 0.295, -0.02);
+        group.add(parapet, ironBand, b1, b2);
+      }
+
+      return group;
+    }
+
+    // ==================== BASTIÃO DE FERRO: GUARNICÃO AVANÇADA NV I–III ====================
+    if (assetName === 'unit-wall-tower') {
+      const ironPlinthGeo = this.getSharedUpgradeGeo(
+        'bastion-plinth',
+        () => new THREE.CylinderGeometry(0.39, 0.43, 0.048, 6)
+      );
+      const ironPlinth = new THREE.Mesh(ironPlinthGeo, this.upgradeStoneMat);
+      ironPlinth.position.set(0, plinthY + 0.02, 0);
+      const ironCollarGeo = this.getSharedUpgradeGeo(
+        'bastion-iron-collar',
+        () => new THREE.CylinderGeometry(0.23, 0.25, 0.032, 6)
+      );
+      const ironCollar = new THREE.Mesh(ironCollarGeo, this.upgradeDarkMetalMat);
+      ironCollar.position.set(0, yBase + 0.055, 0);
+      group.add(ironPlinth, ironCollar);
+
+      // Nv. II+: torres gêmeas encouraçadas de flanco
+      if (level >= 2) {
+        const turretGeo = this.getSharedUpgradeGeo(
+          'bastion-lv2-turret',
+          () => new THREE.CylinderGeometry(0.072, 0.086, 0.24, 6)
+        );
+        const capGeo = this.getSharedUpgradeGeo(
+          'bastion-lv2-cap',
+          () => new THREE.ConeGeometry(0.088, 0.085, 6)
+        );
+        for (const [bx, bz] of [
+          [-0.25, 0.08],
+          [0.25, 0.08],
+        ] as Array<[number, number]>) {
+          const turret = new THREE.Mesh(turretGeo, this.upgradeStoneMat);
+          turret.position.set(bx, yBase + 0.12, bz);
+          const cap = new THREE.Mesh(capGeo, this.upgradeDarkMetalMat);
+          cap.position.set(bx, yBase + 0.28, bz);
+          group.add(turret, cap);
+        }
+      }
+
+      // Nv. III: Cidadela de Ferro — anel blindado superior, estandarte e braseiros duplos
+      if (level >= 3) {
+        const keepRingGeo = this.getSharedUpgradeGeo(
+          'bastion-lv3-keep',
+          () => new THREE.CylinderGeometry(0.175, 0.195, 0.12, 6)
+        );
+        const keepRing = new THREE.Mesh(keepRingGeo, this.upgradeDarkMetalMat);
+        keepRing.position.set(0, yBase + 0.34, 0);
+        const crestGeo = this.getSharedUpgradeGeo(
+          'bastion-lv3-crest',
+          () => new THREE.BoxGeometry(0.18, 0.03, 0.04)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.41, 0.14);
+
+        const flameGeo = this.getSharedUpgradeGeo(
+          'def-brazier-flame',
+          () => new THREE.SphereGeometry(0.034, 6, 5)
+        );
+        const f1 = new THREE.Mesh(flameGeo, this.upgradeEmberMat);
+        f1.position.set(-0.25, yBase + 0.33, 0.08);
+        const f2 = new THREE.Mesh(flameGeo, this.upgradeEmberMat);
+        f2.position.set(0.25, yBase + 0.33, 0.08);
+        group.add(keepRing, crest, f1, f2);
+      }
+
+      return group;
+    }
+
+    // ==================== QUARTEL: RECRUTAMENTO & ORGANIZAÇÃO NV I–III ====================
+    if (assetName === 'building-archery') {
+      // Nv. I+: pátio de instrução + alvo de tiro
+      const yardGeo = this.getSharedUpgradeGeo(
+        'barracks-yard-pad',
+        () => new THREE.CylinderGeometry(0.38, 0.41, 0.032, 6)
+      );
+      const yard = new THREE.Mesh(yardGeo, this.upgradeStoneMat);
+      yard.position.set(0, plinthY + 0.012, 0);
+
+      const targetGeo = this.getSharedUpgradeGeo(
+        'mod-target',
+        () => new THREE.CylinderGeometry(0.024, 0.024, 0.016, 8)
+      );
+      const target = new THREE.Mesh(targetGeo, this.upgradeRoofMat);
+      target.position.set(0.22, yBase + 0.045, 0.17);
+      target.rotation.x = Math.PI / 2;
+      group.add(yard, target);
+
+      // Nv. II+: alojamento lateral de pedra + pavilhão de comando com estandarte
+      if (level >= 2) {
+        const hallGeo = this.getSharedUpgradeGeo(
+          'barracks-lv2-hall',
+          () => new THREE.BoxGeometry(0.18, 0.13, 0.14)
+        );
+        const roofGeo = this.getSharedUpgradeGeo(
+          'barracks-lv2-roof',
+          () => new THREE.ConeGeometry(0.14, 0.09, 4)
+        );
+        const hall = new THREE.Mesh(hallGeo, this.upgradeStoneMat);
+        hall.position.set(-0.23, yBase + 0.065, -0.1);
+        const roof = new THREE.Mesh(roofGeo, this.upgradeRoofMat);
+        roof.position.set(-0.23, yBase + 0.175, -0.1);
+        roof.rotation.y = Math.PI / 4;
+
+        const poleGeo = this.getSharedUpgradeGeo(
+          'def-banner-pole',
+          () => new THREE.CylinderGeometry(0.008, 0.01, 0.22, 5)
+        );
+        const clothGeo = this.getSharedUpgradeGeo(
+          'def-banner-cloth',
+          () => new THREE.BoxGeometry(0.075, 0.052, 0.01)
+        );
+        const pole = new THREE.Mesh(poleGeo, this.upgradeTimberMat);
+        pole.position.set(0.24, yBase + 0.11, -0.14);
+        const cloth = new THREE.Mesh(clothGeo, this.upgradeRoofMat);
+        cloth.position.set(0.275, yBase + 0.185, -0.14);
+        group.add(hall, roof, pole, cloth);
+      }
+
+      // Nv. III: Academia Militar — torre de comando, brasão dourado e segundo alojamento
+      if (level >= 3) {
+        const towerGeo = this.getSharedUpgradeGeo(
+          'barracks-lv3-tower',
+          () => new THREE.CylinderGeometry(0.072, 0.084, 0.26, 6)
+        );
+        const spireGeo = this.getSharedUpgradeGeo(
+          'barracks-lv3-spire',
+          () => new THREE.ConeGeometry(0.095, 0.12, 6)
+        );
+        const cmdTower = new THREE.Mesh(towerGeo, this.upgradeStoneMat);
+        cmdTower.position.set(0.24, yBase + 0.13, -0.14);
+        const cmdSpire = new THREE.Mesh(spireGeo, this.upgradeDarkMetalMat);
+        cmdSpire.position.set(0.24, yBase + 0.315, -0.14);
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.25, 0.2);
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const w = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        w.position.set(-0.23, yBase + 0.075, -0.025);
+        group.add(cmdTower, cmdSpire, crest, w);
+      }
+
+      return group;
+    }
+
+    // ==================== CASTELO REAL: CIDADELA SOBERANA NV I–IV ====================
+    if (assetName === 'building-castle') {
+      const plazaGeo = this.getSharedUpgradeGeo(
+        'castle-plaza',
+        () => new THREE.CylinderGeometry(0.42, 0.45, 0.048, 6)
+      );
+      const plaza = new THREE.Mesh(plazaGeo, this.upgradeStoneMat);
+      plaza.position.set(0, plinthY + 0.018, 0);
+      group.add(plaza);
+
+      // Nv. II+: torres de guarda laterais + janelas aquecidas
+      if (level >= 2) {
+        const flankGeo = this.getSharedUpgradeGeo(
+          'castle-flank',
+          () => new THREE.CylinderGeometry(0.072, 0.084, 0.26, 6)
+        );
+        const capGeo = this.getSharedUpgradeGeo(
+          'castle-flank-cap',
+          () => new THREE.ConeGeometry(0.092, 0.11, 6)
+        );
+        for (const [cx, cz] of [
+          [-0.27, 0.1],
+          [0.27, 0.1],
+        ] as Array<[number, number]>) {
+          const t = new THREE.Mesh(flankGeo, this.upgradeStoneMat);
+          t.position.set(cx, yBase + 0.13, cz);
+          const c = new THREE.Mesh(capGeo, this.upgradeRoofMat);
+          c.position.set(cx, yBase + 0.31, cz);
+          group.add(t, c);
+        }
+      }
+
+      // Nv. III+: salão real traseiro + brasão dourado + braseiros soberanos
+      if (level >= 3) {
+        const hallGeo = this.getSharedUpgradeGeo(
+          'castle-lv3-hall',
+          () => new THREE.BoxGeometry(0.24, 0.17, 0.16)
+        );
+        const hall = new THREE.Mesh(hallGeo, this.upgradeStoneMat);
+        hall.position.set(0, yBase + 0.085, -0.24);
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.36, 0.21);
+        const flameGeo = this.getSharedUpgradeGeo(
+          'def-brazier-flame',
+          () => new THREE.SphereGeometry(0.034, 6, 5)
+        );
+        const b1 = new THREE.Mesh(flameGeo, this.commerceGoldGlowMat);
+        b1.position.set(-0.27, yBase + 0.38, 0.1);
+        const b2 = new THREE.Mesh(flameGeo, this.commerceGoldGlowMat);
+        b2.position.set(0.27, yBase + 0.38, 0.1);
+        group.add(hall, crest, b1, b2);
+      }
+
+      // Nv. IV: Bastilha Imperial — bastiões de canto + coroa imperial dourada
+      if (level >= 4) {
+        const bastionGeo = this.getSharedUpgradeGeo(
+          'tier4-bastion',
+          () => new THREE.CylinderGeometry(0.055, 0.068, 0.24, 6)
+        );
+        const finialGeo = this.getSharedUpgradeGeo(
+          'tier4-finial',
+          () => new THREE.OctahedronGeometry(0.05, 0)
+        );
+        const orbGeo4 = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        for (const [cx, cz] of [
+          [0.32, -0.1],
+          [-0.32, -0.1],
+          [0.0, -0.33],
+        ] as Array<[number, number]>) {
+          const bastion = new THREE.Mesh(bastionGeo, this.upgradeStoneMat);
+          bastion.position.set(cx, yBase + 0.14, cz);
+          const brazier = new THREE.Mesh(orbGeo4, this.nightLanternGlowMat);
+          brazier.position.set(cx, yBase + 0.275, cz);
+          group.add(bastion, brazier);
+        }
+        const crown = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
+        crown.position.set(0, yBase + 0.66, 0);
+        group.add(crown);
       }
 
       return group;
@@ -5598,6 +6186,50 @@ export class HexSceneController {
           sub.add(tower, dome, telescope);
           break;
         }
+        case 'chancery_hall': {
+          const hall = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-chancery-body', () => new THREE.BoxGeometry(0.135, 0.095, 0.105)),
+            this.upgradeStoneMat
+          );
+          hall.position.set(0, 0.048, 0);
+          const roof = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-chancery-roof', () => new THREE.ConeGeometry(0.105, 0.072, 4)),
+            this.upgradeGoldMat
+          );
+          roof.position.set(0, 0.13, 0);
+          roof.rotation.y = Math.PI / 4;
+          const sealArch = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-win-tall', () => new THREE.BoxGeometry(0.032, 0.056, 0.018)),
+            this.commerceGoldGlowMat
+          );
+          sealArch.position.set(0, 0.046, 0.052);
+          sub.add(hall, roof, sealArch);
+          break;
+        }
+        case 'gatehouse': {
+          const towerGeo = this.getSharedUpgradeGeo(
+            'mod-gate-tower',
+            () => new THREE.CylinderGeometry(0.036, 0.042, 0.14, 6)
+          );
+          const leftT = new THREE.Mesh(towerGeo, this.upgradeStoneMat);
+          leftT.position.set(-0.052, 0.07, 0);
+          const rightT = new THREE.Mesh(towerGeo, this.upgradeStoneMat);
+          rightT.position.set(0.052, 0.07, 0);
+          const lintel = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gate-lintel', () => new THREE.BoxGeometry(0.135, 0.038, 0.068)),
+            this.upgradeStoneMat
+          );
+          lintel.position.set(0, 0.115, 0);
+          const portcullis = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gate-iron', () => new THREE.BoxGeometry(0.064, 0.088, 0.016)),
+            this.upgradeDarkMetalMat
+          );
+          portcullis.position.set(0, 0.046, 0.02);
+          const gateLantern = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          gateLantern.position.set(0, 0.145, 0.028);
+          sub.add(leftT, rightT, lintel, portcullis, gateLantern);
+          break;
+        }
         case 'armory': {
           const bunker = new THREE.Mesh(
             this.getSharedUpgradeGeo('mod-arm-body', () => new THREE.BoxGeometry(0.12, 0.088, 0.105)),
@@ -6238,6 +6870,7 @@ export class HexSceneController {
     const terrainSig = `${season}:${progressBucket}:${weather}:${seed}`;
     const terrainChanged = terrainSig !== this.lastTerrainSeasonSig;
 
+    const seasonChanged = season !== this.currentSeason;
     this.currentSeason = season;
     this.currentSeasonProgress = seasonProgress;
     this.currentWeather = weather;
@@ -6246,6 +6879,9 @@ export class HexSceneController {
     if (terrainChanged) {
       this.lastTerrainSeasonSig = terrainSig;
       this.applySeasonalTerrainColors();
+    }
+    if (seasonChanged) {
+      this.refreshLivingWorldPlan();
     }
 
     if (snap) {
@@ -7951,6 +8587,7 @@ export class HexSceneController {
     }
 
     this.rebuildLightPools();
+    this.refreshLivingWorldPlan();
     this.wakeRenderLoop();
   }
 
@@ -8253,6 +8890,120 @@ export class HexSceneController {
     }
   }
 
+  private refreshLivingWorldPlan() {
+    this.livingWorld.rebuildPlan({
+      worldState: this.currentWorldState,
+      constructions: this.activeConstructions,
+      operationsByKey: this.buildingOperationsByKey,
+      roads: this.lastRoadsRenderParams?.roads,
+      cities: this.lastRoadsRenderParams?.cities,
+      season: this.currentSeason,
+    });
+  }
+
+  private getConstructionVisualSig(cv: ConstructionVisualState | null): string {
+    return cv ? `${cv.stage}:${cv.kind}:${cv.stageIndex}` : 'none';
+  }
+
+  private applyLivingVisualsToPlacedTile(
+    key: string,
+    tile: PlacedHex,
+    assetName: string,
+    entry: {
+      group: THREE.Group;
+      buildingGroup: THREE.Group;
+      upgradeGroup: THREE.Group | null;
+      constructionGroup: THREE.Group | null;
+      mechanismGroup: THREE.Group | null;
+      constructionSig: string;
+      owner: HexOwner;
+      underConstruction: boolean;
+    },
+    forceRebuildRig: boolean
+  ) {
+    const cv = this.livingWorld.getConstructionVisualState(key);
+    const nextSig = this.getConstructionVisualSig(cv);
+    const baseYLocal = getBuildingBaseSurfaceY(assetName);
+    const isUnderBuild = entry.underConstruction || (cv?.kind === 'build' && cv.stage !== 'complete');
+
+    if (nextSig !== entry.constructionSig) {
+      if (entry.constructionGroup) {
+        entry.buildingGroup.remove(entry.constructionGroup);
+        entry.constructionGroup = null;
+      }
+      if (cv && cv.stage !== 'complete') {
+        const siteGroup = this.livingWorld.buildConstructionSiteGroup(cv, baseYLocal);
+        if (siteGroup) {
+          entry.buildingGroup.add(siteGroup);
+          entry.constructionGroup = siteGroup;
+        }
+      }
+      entry.constructionSig = nextSig;
+
+      // Update progressive construction-stage reveal shader when building is under initial construction
+      if (entry.underConstruction) {
+        const stageIdx: 0 | 1 | 2 =
+          cv && cv.kind === 'build' && cv.stageIndex !== 3 ? cv.stageIndex : 0;
+        this.applyOwnerMaterials(entry.buildingGroup, entry.owner, true, stageIdx);
+      }
+    }
+
+    if (forceRebuildRig) {
+      if (entry.mechanismGroup) {
+        entry.buildingGroup.remove(entry.mechanismGroup);
+        entry.mechanismGroup = null;
+      }
+      const pos = axialToWorld(tile.q, tile.r);
+      const mechGroup = this.livingWorld.attachAndRegisterBuildingRig({
+        tileKey: key,
+        assetName,
+        worldX: pos.x,
+        worldZ: pos.z,
+        baseYLocal,
+        buildingGroup: entry.buildingGroup,
+        upgradeGroup: entry.upgradeGroup,
+        isUnderBuild,
+      });
+      if (mechGroup && mechGroup.children.length > 0) {
+        entry.buildingGroup.add(mechGroup);
+        entry.mechanismGroup = mechGroup;
+      }
+    }
+  }
+
+  public syncLivingWorldState(params: {
+    constructions: ConstructionProgressInput[];
+    operationsByKey: Record<string, BuildingOperationVisualInput>;
+  }) {
+    const cSig = params.constructions
+      .map((c) => `${c.q},${c.r}:${c.kind ?? 'build'}:${c.turnsRemaining}/${c.totalTurns}`)
+      .sort()
+      .join('|');
+    const oSig = Object.entries(params.operationsByKey)
+      .map(([k, v]) => `${k}:${v.status}:${Math.round(v.effectiveEfficiencyPct ?? 100)}`)
+      .sort()
+      .join('|');
+    const sig = `${cSig}#${oSig}`;
+    if (sig === this.lastLivingWorldSig) return;
+    this.lastLivingWorldSig = sig;
+
+    this.activeConstructions = params.constructions;
+    this.buildingOperationsByKey = params.operationsByKey;
+    this.refreshLivingWorldPlan();
+
+    // Refresh progressive construction props & stage materials on already-placed building meshes
+    for (const [key, entry] of this.placedMeshes.entries()) {
+      const tile = this.currentWorldState.hexes[key];
+      if (!tile) continue;
+      const assetName = HEX_ASSETS[tile.structureIndex]?.name ?? '';
+      if (!assetName) continue;
+      this.applyLivingVisualsToPlacedTile(key, tile, assetName, entry, false);
+    }
+
+    this.rebuildLivingBuildingAnchors(this.currentWorldState, this.lastUnderConstructionKeys);
+    this.wakeRenderLoop();
+  }
+
   public async syncWorldState(
     nextState: HexWorldState,
     animateNewKeys?: string[],
@@ -8268,6 +9019,7 @@ export class HexSceneController {
     this.lastUnderConstructionKeys = new Set(underSet);
     const upgradeSet = upgradingKeys ?? new Set<string>();
     const overlayActiveSet = new Set<string>([...underSet, ...upgradeSet]);
+    this.refreshLivingWorldPlan();
 
     // Update territory border ribbon, construction/upgrade overlay, and conquerable frontier immediately
     this.rebuildTerritoryOverlays(nextState);
@@ -8357,6 +9109,7 @@ export class HexSceneController {
             else m.material.dispose();
           }
         });
+        this.livingWorld.unregisterBuildingRig(key);
         this.placedMeshes.delete(key);
         if (animSet.has(key) && (!target || (hadConstruction && nowRestoredTerrain))) {
           const pos = entry.group.position;
@@ -8400,7 +9153,14 @@ export class HexSceneController {
           entry.modulesSig = nextModulesSig;
 
           if (ownerOrUnderChanged) {
-            this.applyOwnerMaterials(entry.buildingGroup, nextOwner, nextUnder);
+            const cv = this.livingWorld.getConstructionVisualState(key);
+            const stageIdx: 0 | 1 | 2 | undefined =
+              nextUnder && cv && cv.kind === 'build' && cv.stageIndex !== 3
+                ? cv.stageIndex
+                : nextUnder
+                  ? 0
+                  : undefined;
+            this.applyOwnerMaterials(entry.buildingGroup, nextOwner, nextUnder, stageIdx);
           }
 
           if (levelChanged || ownerOrUnderChanged || modulesChanged) {
@@ -8420,6 +9180,7 @@ export class HexSceneController {
               entry.buildingGroup.add(nextUpgradeGroup);
               entry.upgradeGroup = nextUpgradeGroup;
             }
+            this.applyLivingVisualsToPlacedTile(key, target, assetName, entry, true);
           }
 
           if (conquestSet.has(key)) {
@@ -8483,6 +9244,11 @@ export class HexSceneController {
               0x34d399,
               10
             );
+          }
+        } else {
+          const assetName = HEX_ASSETS[target.structureIndex]?.name ?? '';
+          if (assetName) {
+            this.applyLivingVisualsToPlacedTile(key, target, assetName, entry, false);
           }
         }
       }
@@ -8655,8 +9421,15 @@ export class HexSceneController {
         group.rotation.y = THREE.MathUtils.degToRad(tile.orientation);
       }
 
+      const cv = this.livingWorld.getConstructionVisualState(key);
+      const stageIdx: 0 | 1 | 2 | undefined =
+        isUnder && cv && cv.kind === 'build' && cv.stageIndex !== 3
+          ? cv.stageIndex
+          : isUnder
+            ? 0
+            : undefined;
       const clone = template.clone(true);
-      this.applyOwnerMaterials(clone, owner, isUnder);
+      this.applyOwnerMaterials(clone, owner, isUnder, stageIdx);
       buildingGroup.add(clone);
 
       const tileModules = this.getTileModulesList(tile);
@@ -8673,10 +9446,13 @@ export class HexSceneController {
 
       this.hexesGroup.add(group);
 
-      this.placedMeshes.set(key, {
+      const placedEntry = {
         group,
         buildingGroup,
         upgradeGroup,
+        constructionGroup: null as THREE.Group | null,
+        mechanismGroup: null as THREE.Group | null,
+        constructionSig: '',
         structureIndex: tile.structureIndex,
         orientation: tile.orientation,
         owner,
@@ -8684,7 +9460,9 @@ export class HexSceneController {
         level,
         modulesSig: this.getModulesSig(tile),
         baseTerrainAsset,
-      });
+      };
+      this.applyLivingVisualsToPlacedTile(key, tile, asset.name, placedEntry, true);
+      this.placedMeshes.set(key, placedEntry);
 
       const burstY = getTileSurfaceYWorld(tile);
       if (conquestSet.has(key)) {
@@ -8847,7 +9625,10 @@ export class HexSceneController {
       const sinR = Math.sin(rotRad);
       const phase = ((tile.q * 1.73 + tile.r * 2.11) % 6.28 + 6.28) % 6.28;
 
-      if (smokeAssets.has(assetName)) {
+      const opStatus = this.buildingOperationsByKey[key]?.status;
+      const isIdleProductive = opStatus === 'idle';
+
+      if (smokeAssets.has(assetName) && !isIdleProductive) {
         const yOff =
           assetName === 'building-castle'
             ? 0.62
@@ -8866,15 +9647,17 @@ export class HexSceneController {
       }
 
       if (forgeAssets.has(assetName)) {
-        const ox = -0.08 * HEX_WORLD_SCALE;
-        const oz = 0.1 * HEX_WORLD_SCALE;
-        this.allForgeAnchors.push({
-          x: pos.x + ox * cosR + oz * sinR,
-          y: surfaceY + 0.16 * HEX_WORLD_SCALE,
-          z: pos.z - ox * sinR + oz * cosR,
-          phase,
-          nightOnly: false,
-        });
+        if (!isIdleProductive) {
+          const ox = -0.08 * HEX_WORLD_SCALE;
+          const oz = 0.1 * HEX_WORLD_SCALE;
+          this.allForgeAnchors.push({
+            x: pos.x + ox * cosR + oz * sinR,
+            y: surfaceY + 0.16 * HEX_WORLD_SCALE,
+            z: pos.z - ox * sinR + oz * cosR,
+            phase,
+            nightOnly: false,
+          });
+        }
       } else if (lanternAssets.has(assetName)) {
         const yOff =
           assetName === 'building-castle' || assetName === 'building-wizard-tower'
@@ -9110,7 +9893,13 @@ export class HexSceneController {
     });
 
     const wind = computeWindState(this.elapsedSec, seasonId, weatherId);
-    if (flags.animateFoliage || flags.animateBanners || flags.animateWeatherMotion) {
+    if (
+      flags.animateFoliage ||
+      flags.animateBanners ||
+      flags.animateWeatherMotion ||
+      flags.animateBuildingMechanisms ||
+      flags.animateLivingAgents
+    ) {
       this.elapsedSec += envDt * wind.speed;
     }
     if (flags.animateWater) {
@@ -9507,6 +10296,20 @@ export class HexSceneController {
       }
     }
 
+    // 7b. Living World 1.0: Productive mechanisms, pooled workers, urban citizens, carts, harbor boats & work dust
+    this.livingWorld.update({
+      envDt,
+      elapsedSec: this.elapsedSec,
+      waterElapsedSec: this.waterElapsedSec,
+      wind,
+      flags,
+      season: seasonId,
+      focusX: cx,
+      focusZ: cz,
+      forwardX: -Math.sin(this.camYaw),
+      forwardZ: -Math.cos(this.camYaw),
+    });
+
     // Conquest wave rings
     for (let i = this.conquestWaves.length - 1; i >= 0; i--) {
       const wave = this.conquestWaves[i];
@@ -9757,6 +10560,7 @@ export class HexSceneController {
       addMat(pair.ironClan);
       addMat(pair.azureLeague);
       addMat(pair.underConstruction);
+      pair.constructionStages.forEach(addMat);
     }
     for (const geo of this.upgradeGeoCache.values()) {
       geometries.add(geo);
@@ -9838,6 +10642,7 @@ export class HexSceneController {
     this.lightPoolsMesh.dispose();
     this.lightPoolTexture.dispose();
     this.particlesMesh.dispose();
+    this.livingWorld.dispose();
     this.roadLampPoolAnchors = [];
     this.cityLampPoolAnchors = [];
     this.buildingLightPoolAnchors = [];

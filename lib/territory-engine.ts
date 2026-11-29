@@ -13,7 +13,13 @@ import {
   type StrategicRegionInfo,
   type TerrainType,
 } from './terrain-engine';
-import { TECH_BY_ID, getTechModifiers, type TechId } from './tech-engine';
+import {
+  TECH_BY_ID,
+  getTechModifiers,
+  type TechDoctrineGroupId,
+  type TechDoctrineOptionId,
+  type TechId,
+} from './tech-engine';
 import {
   ROAD_CATALOG,
   type RoadConnectivitySummary,
@@ -198,6 +204,7 @@ export function computeTerritorialCapacity(params: {
   worldState: HexWorldState;
   population: number;
   unlockedTechs: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   assets: HexAssetEntry[];
   owner?: HexOwner;
   underConstructionKeys?: Set<string>;
@@ -211,6 +218,7 @@ export function computeTerritorialCapacity(params: {
     worldState,
     population,
     unlockedTechs,
+    chosenDoctrines,
     assets,
     owner = 'player',
     underConstructionKeys,
@@ -223,11 +231,12 @@ export function computeTerritorialCapacity(params: {
 
   const baseCapacity = 4;
   const populationBonus = Math.floor(Math.max(0, population) / 4);
-  const techMods = getTechModifiers(unlockedTechs);
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const techBonus = techMods.territorialCapacityBonus;
   const roadReachBonus =
     owner === 'player' ? roadConnectivity?.roadTerritoryReachBonus ?? 0 : 0;
-  const maxAnchorReach = 2 + techMods.anchorReachBonus + roadReachBonus;
+  let townhallReachBonus = 0;
+  let maxAnchorReach = 2 + techMods.anchorReachBonus + roadReachBonus;
 
   let controlled = 0;
   let infrastructureBonus = 0;
@@ -268,6 +277,14 @@ export function computeTerritorialCapacity(params: {
     );
     if (assetName === 'building-townhall') {
       if (tileLevel >= 2) infrastructureBonus += 2;
+      if (tileLevel >= 3) {
+        infrastructureBonus += 2;
+        townhallReachBonus = 1;
+      }
+    } else if (assetName === 'building-wizard-tower') {
+      if (tileLevel >= 2) infrastructureBonus += 2;
+      if (tileLevel >= 3) infrastructureBonus += 1;
+    } else if (assetName === 'unit-wall-tower') {
       if (tileLevel >= 3) infrastructureBonus += 2;
     } else if (assetName === 'building-village') {
       if (tileLevel >= 2) infrastructureBonus += 1;
@@ -284,6 +301,7 @@ export function computeTerritorialCapacity(params: {
         : [];
     if (tileModules.includes('townhall_council_house')) infrastructureBonus += 2;
     if (tileModules.includes('townhall_works_office')) infrastructureBonus += 1;
+    if (tileModules.includes('acad_chancery')) infrastructureBonus += 2;
     if (tileModules.includes('village_market_stall')) infrastructureBonus += 1;
     if (tileModules.includes('mansion_seigneurial_office')) infrastructureBonus += 2;
 
@@ -292,6 +310,7 @@ export function computeTerritorialCapacity(params: {
       anchorCoords.push({ q: tile.q, r: tile.r });
     }
   }
+  maxAnchorReach += townhallReachBonus;
 
   if (owner === 'player' && playerCapital) {
     const capKey = hexKey(playerCapital.q, playerCapital.r);
@@ -437,6 +456,7 @@ export function computeHexInfluence(params: {
   r: number;
   population: number;
   unlockedTechs: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   assets: HexAssetEntry[];
   owner?: HexOwner;
   underConstructionKeys?: Set<string>;
@@ -452,6 +472,7 @@ export function computeHexInfluence(params: {
     r,
     population,
     unlockedTechs,
+    chosenDoctrines,
     assets,
     owner = 'player',
     underConstructionKeys,
@@ -460,7 +481,7 @@ export function computeHexInfluence(params: {
     roadConnectivity,
   } = params;
 
-  const techMods = getTechModifiers(unlockedTechs);
+  const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const roadReachBonus =
     owner === 'player' ? roadConnectivity?.roadTerritoryReachBonus ?? 0 : 0;
   const resolvedMaxReach =
@@ -472,6 +493,7 @@ export function computeHexInfluence(params: {
       worldState,
       population,
       unlockedTechs,
+      chosenDoctrines,
       assets,
       owner,
       underConstructionKeys,
@@ -534,6 +556,15 @@ export function computeHexInfluence(params: {
       if (assetName === 'building-townhall') {
         if (tileLevel >= 2) extraPower += 2.5;
         if (tileLevel >= 3) extraPower += 2.5;
+      } else if (assetName === 'building-wizard-tower') {
+        if (tileLevel >= 2) extraPower += 1.5;
+        if (tileLevel >= 3) extraPower += 2.0;
+      } else if (assetName === 'unit-wall-tower') {
+        if (tileLevel >= 2) extraPower += 1.5;
+        if (tileLevel >= 3) extraPower += 2.5;
+      } else if (assetName === 'building-tower') {
+        if (tileLevel >= 2) extraPower += 1.0;
+        if (tileLevel >= 3) extraPower += 1.5;
       } else if (assetName === 'building-house') {
         if (tileLevel >= 2) extraPower += 0.5;
         if (tileLevel >= 3) extraPower += 1.0;
@@ -548,6 +579,8 @@ export function computeHexInfluence(params: {
       }
       if (tileModules.includes('townhall_council_house')) extraPower += 2.0;
       if (tileModules.includes('townhall_admin_garrison')) extraPower += 1.5;
+      if (tileModules.includes('acad_chancery')) extraPower += 2.0;
+      if (tileModules.includes('acad_scriptorium')) extraPower += 1.5;
       if (tileModules.includes('cabin_tracking_post')) extraPower += 1.5;
       if (tileModules.includes('mansion_garden')) extraPower += 1.5;
       if (tileModules.includes('mansion_banquet_hall')) extraPower += 2.0;
@@ -631,6 +664,7 @@ export function evaluateExpansion(params: {
   r: number;
   population: number;
   unlockedTechs: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   availableWorkers: number;
   assets: HexAssetEntry[];
   owner?: HexOwner;
@@ -647,6 +681,7 @@ export function evaluateExpansion(params: {
     r,
     population,
     unlockedTechs,
+    chosenDoctrines,
     availableWorkers,
     assets,
     owner: actorId = 'player',
@@ -666,6 +701,7 @@ export function evaluateExpansion(params: {
     worldState,
     population,
     unlockedTechs,
+    chosenDoctrines,
     assets,
     owner: actorId,
     underConstructionKeys,
@@ -682,6 +718,7 @@ export function evaluateExpansion(params: {
     r,
     population,
     unlockedTechs,
+    chosenDoctrines,
     assets,
     owner: actorId,
     underConstructionKeys,
@@ -792,6 +829,7 @@ export function startExpansion(params: {
   r: number;
   population: number;
   unlockedTechs: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
   availableWorkers: number;
   assets: HexAssetEntry[];
   owner?: HexOwner;

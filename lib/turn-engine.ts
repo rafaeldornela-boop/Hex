@@ -50,6 +50,7 @@ import {
   isValidBuildingModuleId,
   type BuildingModuleId,
 } from './building-modules-engine';
+import { isAutonomousAiEnabled } from './game-config';
 
 export interface TurnAdvanceResult {
   nextState: KingdomState;
@@ -93,8 +94,10 @@ function safeClampStock(current: number, delta: number, cap: number): number {
  */
 export function processKingdomTurn(
   working: KingdomState,
-  assets: HexAssetEntry[]
+  assets: HexAssetEntry[],
+  options?: { autonomousAiEnabled?: boolean }
 ): TurnAdvanceResult {
+  const aiEnabled = isAutonomousAiEnabled(options?.autonomousAiEnabled);
   const nextTurn = working.turn + 1;
   const prevCalendar = working.calendar ?? computeCalendarSnapshot(working.turn);
   const nextCalendar = computeCalendarSnapshot(nextTurn);
@@ -304,6 +307,7 @@ export function processKingdomTurn(
     resources: working.resources,
     population: working.population,
     unlockedTechs: working.research.unlocked,
+    chosenDoctrines: working.research.chosenDoctrines,
     units: working.units,
     assets,
     owner: 'player',
@@ -361,8 +365,11 @@ export function processKingdomTurn(
     .map((eff) => ({ ...eff, turnsRemaining: eff.turnsRemaining - 1 }))
     .filter((eff) => eff.turnsRemaining > 0);
 
-  // Step 9 & 10: Refresh player & AI unit movement + friendly healing, then advance rival AI factions
+  // Step 9 & 10: Refresh unit movement + friendly healing, then advance rival AI factions (only when AI is enabled)
   const refreshedUnits = working.units.map((u) => {
+    if (!aiEnabled && u.owner !== 'player') {
+      return u;
+    }
     const tile = worldAfterExpansions.hexes[hexKey(u.q, u.r)];
     const onFriendly = tile?.owner === u.owner;
     return {
@@ -386,17 +393,25 @@ export function processKingdomTurn(
     ).nextState;
   }
 
-  const aiResult = advanceFactionsTurn({
-    worldState: { ...worldAfterTimber, cash: nextCash },
-    factions: working.factions,
-    units: refreshedUnits,
-    assets,
-    turn: nextTurn,
-    underConstructionKeys: underKeysAfterBuild,
-    playerTechs: working.research.unlocked,
-    damagedHexes: working.damagedHexes,
-    roads: workingRoads,
-  });
+  const aiResult = aiEnabled
+    ? advanceFactionsTurn({
+        worldState: { ...worldAfterTimber, cash: nextCash },
+        factions: working.factions,
+        units: refreshedUnits,
+        assets,
+        turn: nextTurn,
+        underConstructionKeys: underKeysAfterBuild,
+        playerTechs: working.research.unlocked,
+        damagedHexes: working.damagedHexes,
+        roads: workingRoads,
+      })
+    : {
+        worldState: { ...worldAfterTimber, cash: nextCash },
+        factions: working.factions,
+        units: refreshedUnits,
+        conqueredKeys: [] as string[],
+        newsPt: null as string | null,
+      };
 
   // Strip player roads, active constructions, & lost city centers if rival factions captured tiles
   let nextRoads: RoadMap = workingRoads;
@@ -454,7 +469,9 @@ export function processKingdomTurn(
     gold: nextCash,
     goldNet: econ.goldNet,
     population: nextPop,
-    conflictActive: working.factions.some((f) => f.relation === 'hostile'),
+    conflictActive: aiEnabled
+      ? working.factions.some((f) => f.relation === 'hostile')
+      : false,
     history: working.eventHistory,
     flags: narrativeState.flags,
     scheduled: narrativeState.scheduled,

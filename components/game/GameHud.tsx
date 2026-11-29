@@ -34,6 +34,7 @@ import {
   RotateCw,
   Route,
   Save,
+  Shield,
   Snowflake,
   Sparkles,
   Sun,
@@ -82,7 +83,12 @@ import type {
 import type { ActiveKingdomEvent, ActiveWorldEffect } from '@/lib/events-engine';
 import type { FactionState } from '@/lib/faction-engine';
 import type { ActiveConstruction } from '@/lib/kingdom-engine';
-import { UNIT_CATALOG, type UnitEntity, type UnitType } from '@/lib/military-engine';
+import {
+  UNIT_CATALOG,
+  type FortificationReport,
+  type UnitEntity,
+  type UnitType,
+} from '@/lib/military-engine';
 import { TECH_BY_ID, type TechId } from '@/lib/tech-engine';
 import {
   ROAD_CATALOG,
@@ -165,6 +171,7 @@ export interface GameHudProps {
   selectedHexUnit: UnitEntity | null;
   selectedHexFaction: FactionState | null;
   selectedBuildingReport: BuildingOperationReport | null;
+  selectedFortificationReport?: FortificationReport | null;
   selectedCity: CityEntity | null;
   selectedRoad: RoadTile | null;
   selectedRoadCheck: RoadBuildCheckView | null;
@@ -477,6 +484,7 @@ const GameHud = memo(function GameHud({
   selectedHexUnit,
   selectedHexFaction,
   selectedBuildingReport,
+  selectedFortificationReport = null,
   selectedCity,
   selectedRoad,
   selectedRoadCheck,
@@ -553,6 +561,8 @@ const GameHud = memo(function GameHud({
 
   const selectedHexKey = selectedHex ? `${selectedHex.q},${selectedHex.r}` : null;
   const [modulesDrawerHexKey, setModulesDrawerHexKey] = useState<string | null>(null);
+  const [detailsExpandedHexKey, setDetailsExpandedHexKey] = useState<string | null>(null);
+  const showAdvancedDetails = Boolean(selectedHexKey) && detailsExpandedHexKey === selectedHexKey;
 
   const isNewBuildInProgress = Boolean(
     selectedHexConstruction &&
@@ -615,7 +625,7 @@ const GameHud = memo(function GameHud({
     return `${selectedStrategicInfo.labelPt}${mods.length ? ` (${mods.join(' · ')})` : ''}`;
   }, [selectedStrategicInfo]);
 
-  const [mobileProjectsExpanded, setMobileProjectsExpanded] = useState(false);
+  const [projectsExpanded, setProjectsExpanded] = useState(false);
 
   const activeProjectItems = useMemo(() => {
     const items: Array<{
@@ -959,25 +969,24 @@ const GameHud = memo(function GameHud({
                   <button
                     type="button"
                     data-testid="hud-active-projects-toggle"
-                    onClick={() => setMobileProjectsExpanded((prev) => !prev)}
-                    className="sm:hidden inline-flex items-center gap-1.5 bg-[#fcf9f2]/96 border-2 border-[#3c3426] rounded-lg px-2 py-1 text-[11px] font-bold text-[#1f1a12] shadow-[0_2px_0_#3c3426] tabular-nums cursor-pointer"
+                    onClick={() => setProjectsExpanded((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 bg-[#fcf9f2]/96 border-2 border-[#3c3426] rounded-xl px-2.5 py-1 text-[11px] font-bold text-[#1f1a12] shadow-[0_2px_0_#3c3426] tabular-nums cursor-pointer hover:bg-white"
                   >
                     <Hammer className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
                     <span>
-                      Em andamento ({activeProjectItems.length}) · {activeProjectItems[0].turnsRemaining}/
+                      Obras ({activeProjectItems.length}) · próx. {activeProjectItems[0].turnsRemaining}/
                       {activeProjectItems[0].totalTurns}t
                     </span>
-                    {mobileProjectsExpanded ? (
-                      <ChevronUp className="w-3 h-3 text-[#5c5140]" aria-hidden="true" />
+                    {projectsExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-[#5c5140]" aria-hidden="true" />
                     ) : (
-                      <ChevronDown className="w-3 h-3 text-[#5c5140]" aria-hidden="true" />
+                      <ChevronDown className="w-3.5 h-3.5 text-[#5c5140]" aria-hidden="true" />
                     )}
                   </button>
 
+                  {projectsExpanded && (
                   <div
-                    className={`${
-                      mobileProjectsExpanded ? 'flex' : 'hidden sm:flex'
-                    } flex-col gap-1 bg-[#fcf9f2]/95 border-2 border-[#3c3426] rounded-xl px-2 py-1.5 shadow-[0_2px_0_#3c3426] min-w-[205px] max-w-[260px]`}
+                    className="flex flex-col gap-1 bg-[#fcf9f2]/96 border-2 border-[#3c3426] rounded-xl px-2 py-1.5 shadow-[0_2px_0_#3c3426] min-w-[215px] max-w-[270px]"
                   >
                     <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-[#6e604a] px-0.5">
                       <span>Obras & Expansões</span>
@@ -1040,6 +1049,7 @@ const GameHud = memo(function GameHud({
                       </p>
                     )}
                   </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1298,24 +1308,22 @@ const GameHud = memo(function GameHud({
                           </span>
                         </p>
                         <p className="text-[10px] font-semibold text-[#5c5140] tabular-nums">
-                          População: {selectedCity.population} / {selectedCity.housingCapacity} · Cresc.{' '}
+                          População: {selectedCity.population}/{selectedCity.housingCapacity} · Cresc.{' '}
                           {selectedCity.growthPerTurn >= 0 ? '+' : ''}
-                          {selectedCity.growthPerTurn}/t · Trab. livres: {selectedCity.availableWorkers}
+                          {selectedCity.growthPerTurn}/t · Livres: {selectedCity.availableWorkers}
                         </p>
-                        <p className="text-[10px] font-medium text-[#6e604a] tabular-nums truncate">
-                          {(selectedCity.regionHexKeys?.length ?? 0) > 0
-                            ? `${selectedCity.regionHexKeys?.length} hexes na região · `
-                            : ''}
-                          {selectedCity.stabilityLabelPt}
-                          {selectedCity.nextLevelScore !== null
-                            ? ` · Evol. ${selectedCity.developmentScore}/${selectedCity.nextLevelScore}`
-                            : ' · Estágio Máx.'}
-                        </p>
+                        {(economy.population.hasFoodDeficit ||
+                          selectedCity.population >= selectedCity.housingCapacity) && (
+                          <p className="text-[10px] font-bold text-rose-700">
+                            {economy.population.hasFoodDeficit
+                              ? 'Alerta: Escassez de Alimento'
+                              : 'Alerta: Habitação lotada (construa Casas/Vilas)'}
+                          </p>
+                        )}
                         {selectedCity.primarySpecialization ? (
                           <p className="text-[10px] font-bold text-emerald-800 truncate">
                             {selectedCity.primarySpecialization.labelPt} (
-                            {selectedCity.primarySpecialization.stageLabelPt}) ·{' '}
-                            {selectedCity.primarySpecialization.bonusSummaryPt}
+                            {selectedCity.primarySpecialization.stageLabelPt})
                           </p>
                         ) : (
                           selectedCity.specializations.length > 0 && (
@@ -1323,6 +1331,22 @@ const GameHud = memo(function GameHud({
                               {selectedCity.specializations.map((s) => s.labelPt).join(' · ')}
                             </p>
                           )
+                        )}
+                        {showAdvancedDetails && (
+                          <p className="text-[10px] font-medium text-[#5c5140] tabular-nums pt-0.5 border-t border-[#e4dac7] mt-0.5">
+                            {(selectedCity.regionHexKeys?.length ?? 0) > 0
+                              ? `${selectedCity.regionHexKeys?.length} hexes na região · `
+                              : ''}
+                            {selectedCity.connectedCityIds.length > 0
+                              ? `${selectedCity.connectedCityIds.length} conexão(ões) · `
+                              : ''}
+                            {selectedCity.nextLevelScore !== null
+                              ? `Evol. ${selectedCity.developmentScore}/${selectedCity.nextLevelScore}`
+                              : 'Estágio Máx.'}
+                            {selectedCity.primarySpecialization?.bonusSummaryPt
+                              ? ` · ${selectedCity.primarySpecialization.bonusSummaryPt}`
+                              : ''}
+                          </p>
                         )}
                       </div>
                     )}
@@ -1345,33 +1369,13 @@ const GameHud = memo(function GameHud({
                               selectedBuildingLevel
                             )}
                           </p>
-                          {(selectedBuildingReport.workersRequired > 0 ||
-                            selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                            selectedBuildingReport.logisticsEfficiencyPct !== 100) && (
-                            <p className="text-[10px] font-semibold text-[#5c5140] tabular-nums">
-                              {selectedBuildingReport.workersRequired > 0
-                                ? `Trab.: ${selectedBuildingReport.workersAssigned}/${selectedBuildingReport.workersRequired}`
-                                : ''}
-                              {selectedBuildingReport.workersRequired > 0 &&
-                              (selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                                selectedBuildingReport.logisticsEfficiencyPct !== 100)
-                                ? ' · '
-                                : ''}
-                              {selectedBuildingReport.locationEfficiencyPct !== 100
-                                ? `Local: ${selectedBuildingReport.locationEfficiencyPct}%`
-                                : ''}
-                              {selectedBuildingReport.locationEfficiencyPct !== 100 &&
-                              selectedBuildingReport.logisticsEfficiencyPct !== 100
-                                ? ' · '
-                                : ''}
-                              {selectedBuildingReport.logisticsEfficiencyPct !== 100
-                                ? `Logística: ${selectedBuildingReport.logisticsEfficiencyPct}% (${selectedBuildingReport.logisticsStatusPt})`
-                                : ''}
-                            </p>
-                          )}
-                          {selectedBuildingReport.seasonalNotePt && (
-                            <p className="text-[10px] font-semibold text-sky-900">
-                              {selectedBuildingReport.seasonalNotePt}
+                          {selectedFortificationReport && (
+                            <p
+                              data-testid="mobile-defense-summary"
+                              className="text-[10px] font-semibold text-emerald-900 flex items-center gap-1"
+                            >
+                              <Shield className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
+                              <span>{selectedFortificationReport.tacticalSummaryPt}</span>
                             </p>
                           )}
                           {isUpgradeInProgress && selectedHexConstruction && (
@@ -1397,15 +1401,11 @@ const GameHud = memo(function GameHud({
                               {selectedHexConstruction.totalTurns} turnos)
                             </p>
                           )}
-                          {selectedBuildingModules &&
-                            selectedBuildingModules.installedModuleIds.length > 0 && (
-                              <p className="text-[10px] font-semibold text-emerald-900">
-                                Módulos:{' '}
-                                {selectedBuildingModules.installedModuleIds
-                                  .map((id) => BUILDING_MODULES[id].labelPt)
-                                  .join(' · ')}
-                              </p>
-                            )}
+                          {selectedBuildingReport.reasonPt && (
+                            <p className="text-[11px] font-bold text-rose-700">
+                              {selectedBuildingReport.reasonPt}
+                            </p>
+                          )}
                           {selectedUpgradeEvaluation &&
                             !isUpgradeInProgress &&
                             selectedExpansion.owner === 'player' &&
@@ -1413,7 +1413,7 @@ const GameHud = memo(function GameHud({
                             selectedUpgradeEvaluation.nextTier && (
                               <p className="text-[10px] font-semibold text-[#5c5140]">
                                 Próx. Nv. {toRomanLevel(selectedUpgradeEvaluation.nextTier.level)}:{' '}
-                                {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 4).join(' · ')}
+                                {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 3).join(' · ')}
                                 {!selectedUpgradeEvaluation.canUpgrade &&
                                   selectedUpgradeEvaluation.reasonPt && (
                                     <span className="text-rose-700 font-bold">
@@ -1423,12 +1423,55 @@ const GameHud = memo(function GameHud({
                                   )}
                               </p>
                             )}
-                          {selectedBuildingReport.reasonPt && (
-                            <p className="text-[11px] font-bold text-rose-700">
-                              {selectedBuildingReport.reasonPt}
-                            </p>
+                          {showAdvancedDetails && (
+                            <div className="space-y-1 pt-0.5">
+                              {(selectedBuildingReport.workersRequired > 0 ||
+                                selectedBuildingReport.locationEfficiencyPct !== 100 ||
+                                selectedBuildingReport.logisticsEfficiencyPct !== 100) && (
+                                <p className="text-[10px] font-semibold text-[#5c5140] tabular-nums">
+                                  {selectedBuildingReport.workersRequired > 0
+                                    ? `Trab.: ${selectedBuildingReport.workersAssigned}/${selectedBuildingReport.workersRequired}`
+                                    : ''}
+                                  {selectedBuildingReport.workersRequired > 0 &&
+                                  (selectedBuildingReport.locationEfficiencyPct !== 100 ||
+                                    selectedBuildingReport.logisticsEfficiencyPct !== 100)
+                                    ? ' · '
+                                    : ''}
+                                  {selectedBuildingReport.locationEfficiencyPct !== 100
+                                    ? `Local: ${selectedBuildingReport.locationEfficiencyPct}%`
+                                    : ''}
+                                  {selectedBuildingReport.locationEfficiencyPct !== 100 &&
+                                  selectedBuildingReport.logisticsEfficiencyPct !== 100
+                                    ? ' · '
+                                    : ''}
+                                  {selectedBuildingReport.logisticsEfficiencyPct !== 100
+                                    ? `Logística: ${selectedBuildingReport.logisticsEfficiencyPct}% (${selectedBuildingReport.logisticsStatusPt})`
+                                    : ''}
+                                </p>
+                              )}
+                              {selectedBuildingReport.seasonalNotePt && (
+                                <p className="text-[10px] font-semibold text-sky-900">
+                                  {selectedBuildingReport.seasonalNotePt}
+                                </p>
+                              )}
+                              {selectedBuildingModules &&
+                                selectedBuildingModules.installedModuleIds.length > 0 && (
+                                  <p className="text-[10px] font-semibold text-emerald-900">
+                                    Módulos:{' '}
+                                    {selectedBuildingModules.installedModuleIds
+                                      .map((id) => BUILDING_MODULES[id].labelPt)
+                                      .join(' · ')}
+                                  </p>
+                                )}
+                              {selectedFortificationReport &&
+                                selectedFortificationReport.notesPt.length > 0 && (
+                                  <p className="text-[10px] font-medium text-[#3c3426]">
+                                    Defesa: {selectedFortificationReport.notesPt.join(' · ')}
+                                  </p>
+                                )}
+                              <BuildingChainInspector report={selectedBuildingReport} />
+                            </div>
                           )}
-                          <BuildingChainInspector report={selectedBuildingReport} />
                         </div>
                       ) : (
                         <p className="text-[11px] font-medium text-[#3c3426] mt-0.5">
@@ -1437,7 +1480,7 @@ const GameHud = memo(function GameHud({
                       )
                     ) : null}
 
-                    {selectedTerrainInfo && (
+                    {selectedTerrainInfo && (!selectedHexHasConstruction || showAdvancedDetails) && (
                       <p
                         data-testid="mobile-terrain-info"
                         className="text-[11px] font-semibold text-[#1f2923] mt-0.5"
@@ -1482,31 +1525,54 @@ const GameHud = memo(function GameHud({
                       </p>
                     )}
 
-                    <p className="text-[11px] font-medium text-[#5c5140] mt-0.5">
-                      {selectedExpansion.owner === 'player'
-                        ? selectedHexConstruction
-                          ? 'Obra em andamento · Aguardando conclusão'
-                          : selectedHexHasConstruction
-                            ? 'Seu território · Possui construção'
-                            : contextualBuild && contextualBuild.options.length > 0
-                              ? `Seu território · ${contextualBuild.options.length} obra(s) compatível(is)`
-                              : 'Seu território · Livre para construir'
-                        : selectedHexFaction
-                          ? `${selectedHexFaction.namePt} (${
-                              selectedHexFaction.relation === 'hostile'
-                                ? 'Hostil'
-                                : selectedHexFaction.relation === 'trade_pact'
-                                  ? 'Comércio'
-                                  : selectedHexFaction.relation === 'truce'
-                                    ? 'Trégua'
-                                    : 'Neutra'
-                            })`
-                          : selectedHexActiveExpansion
-                            ? `Incorporando território (faltam ${selectedHexActiveExpansion.turnsRemaining}/${selectedHexActiveExpansion.totalTurns} turnos · ${selectedHexActiveExpansion.workersCommitted} trab.)`
-                            : selectedExpansion.canExpand
-                              ? `Pronto para incorporar (${selectedExpansion.turnsRequired} ${selectedExpansion.turnsRequired === 1 ? 'turno' : 'turnos'} · ${selectedExpansion.workersRequired} trab.)`
-                              : getExpansionFailureMessage(selectedExpansion)}
-                    </p>
+                    {(selectedExpansion.owner !== 'player' || !selectedHexHasConstruction) && (
+                      <p className="text-[11px] font-medium text-[#5c5140] mt-0.5">
+                        {selectedExpansion.owner === 'player'
+                          ? contextualBuild && contextualBuild.options.length > 0
+                            ? `Terreno livre · ${contextualBuild.options.length} obra(s) compatível(is)`
+                            : 'Terreno livre para construir'
+                          : selectedHexFaction
+                            ? `${selectedHexFaction.namePt} (${
+                                selectedHexFaction.relation === 'hostile'
+                                  ? 'Hostil'
+                                  : selectedHexFaction.relation === 'trade_pact'
+                                    ? 'Comércio'
+                                    : selectedHexFaction.relation === 'truce'
+                                      ? 'Trégua'
+                                      : 'Neutra'
+                              })`
+                            : selectedHexActiveExpansion
+                              ? `Incorporando território (faltam ${selectedHexActiveExpansion.turnsRemaining}/${selectedHexActiveExpansion.totalTurns} turnos · ${selectedHexActiveExpansion.workersCommitted} trab.)`
+                              : selectedExpansion.canExpand
+                                ? `Pronto para incorporar (${selectedExpansion.turnsRequired} ${selectedExpansion.turnsRequired === 1 ? 'turno' : 'turnos'} · ${selectedExpansion.workersRequired} trab.)`
+                                : getExpansionFailureMessage(selectedExpansion)}
+                      </p>
+                    )}
+
+                    {(selectedBuildingReport || selectedCity) && !isNewBuildInProgress && (
+                      <button
+                        type="button"
+                        data-testid="mobile-details-toggle"
+                        onClick={() =>
+                          setDetailsExpandedHexKey((prev) =>
+                            prev === selectedHexKey ? null : selectedHexKey
+                          )
+                        }
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                      >
+                        {showAdvancedDetails ? (
+                          <>
+                            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            Ocultar detalhes
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            Ver detalhes (eficiência, cadeias e terreno)
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   <button
@@ -2063,34 +2129,29 @@ const GameHud = memo(function GameHud({
                   {selectedCity && (
                     <div
                       data-testid="desktop-city-info"
-                      className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] bg-[#f7f2e6] border border-[#d9ceb8] rounded-lg px-2.5 py-1"
+                      className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] bg-[#f7f2e6] border border-[#d9ceb8] rounded-lg px-2.5 py-1"
                     >
                       <span className="font-bold text-[#1f1a12] inline-flex items-center gap-1">
                         <Building2 className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
                         {selectedCity.name} · {selectedCity.stageLabelPt} ({selectedCity.level}/5)
                       </span>
                       <span className="font-semibold text-[#3c3426] tabular-nums">
-                        População: {selectedCity.population} / {selectedCity.housingCapacity} · Cresc.{' '}
+                        Pop.: {selectedCity.population}/{selectedCity.housingCapacity} · Cresc.{' '}
                         {selectedCity.growthPerTurn >= 0 ? '+' : ''}
-                        {selectedCity.growthPerTurn}/turno · Trab. livres:{' '}
-                        {selectedCity.availableWorkers}
+                        {selectedCity.growthPerTurn}/t · Livres: {selectedCity.availableWorkers}
                       </span>
-                      <span className="text-[#5c5140] tabular-nums">
-                        {(selectedCity.regionHexKeys?.length ?? 0) > 0
-                          ? `${selectedCity.regionHexKeys?.length} hexes na região · `
-                          : ''}
-                        {selectedCity.connectedCityIds.length > 0
-                          ? `${selectedCity.connectedCityIds.length} conexão(ões)`
-                          : selectedCity.stabilityLabelPt}
-                        {selectedCity.nextLevelScore !== null
-                          ? ` · Evol. ${selectedCity.developmentScore}/${selectedCity.nextLevelScore}`
-                          : ' · Estágio Máx.'}
-                      </span>
+                      {(economy.population.hasFoodDeficit ||
+                        selectedCity.population >= selectedCity.housingCapacity) && (
+                        <span className="font-bold text-rose-700">
+                          {economy.population.hasFoodDeficit
+                            ? 'Escassez de Alimento'
+                            : 'Habitação lotada'}
+                        </span>
+                      )}
                       {selectedCity.primarySpecialization ? (
                         <span className="font-bold text-emerald-800">
                           {selectedCity.primarySpecialization.labelPt} (
-                          {selectedCity.primarySpecialization.stageLabelPt}) ·{' '}
-                          {selectedCity.primarySpecialization.bonusSummaryPt}
+                          {selectedCity.primarySpecialization.stageLabelPt})
                         </span>
                       ) : (
                         selectedCity.specializations.length > 0 && (
@@ -2099,66 +2160,39 @@ const GameHud = memo(function GameHud({
                           </span>
                         )
                       )}
+                      {showAdvancedDetails && (
+                        <span className="w-full text-[10px] text-[#5c5140] tabular-nums pt-0.5 border-t border-[#e4dac7]">
+                          {(selectedCity.regionHexKeys?.length ?? 0) > 0
+                            ? `${selectedCity.regionHexKeys?.length} hexes na região · `
+                            : ''}
+                          {selectedCity.connectedCityIds.length > 0
+                            ? `${selectedCity.connectedCityIds.length} conexão(ões) · `
+                            : ''}
+                          {selectedCity.nextLevelScore !== null
+                            ? `Evol. ${selectedCity.developmentScore}/${selectedCity.nextLevelScore}`
+                            : 'Estágio Máx.'}
+                          {selectedCity.primarySpecialization?.bonusSummaryPt
+                            ? ` · ${selectedCity.primarySpecialization.bonusSummaryPt}`
+                            : ''}
+                        </span>
+                      )}
                     </div>
                   )}
 
-                  {selectedBuildingReport &&
-                    !isNewBuildInProgress &&
-                    (selectedBuildingReport.workersRequired > 0 ||
-                      selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                      selectedBuildingReport.logisticsEfficiencyPct !== 100 ||
-                      selectedBuildingReport.seasonalNotePt ||
-                      selectedBuildingReport.reasonPt) && (
-                      <p className="text-[11px] font-semibold text-[#5c5140] mt-0.5 tabular-nums">
-                        {selectedBuildingReport.workersRequired > 0
-                          ? `Trab.: ${selectedBuildingReport.workersAssigned}/${selectedBuildingReport.workersRequired}`
-                          : ''}
-                        {selectedBuildingReport.workersRequired > 0 &&
-                        (selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                          selectedBuildingReport.logisticsEfficiencyPct !== 100)
-                          ? ' · '
-                          : ''}
-                        {selectedBuildingReport.locationEfficiencyPct !== 100
-                          ? `Eficiência local: ${selectedBuildingReport.locationEfficiencyPct}%`
-                          : ''}
-                        {selectedBuildingReport.locationBonusNotesPt.length > 0
-                          ? ` (${selectedBuildingReport.locationBonusNotesPt[0]})`
-                          : ''}
-                        {selectedBuildingReport.logisticsEfficiencyPct !== 100
-                          ? `${
-                              selectedBuildingReport.workersRequired > 0 ||
-                              selectedBuildingReport.locationEfficiencyPct !== 100
-                                ? ' · '
-                                : ''
-                            }Logística: ${selectedBuildingReport.logisticsEfficiencyPct}% (${selectedBuildingReport.logisticsStatusPt})`
-                          : ''}
-                        {selectedBuildingReport.roadBonusNotesPt.length > 0
-                          ? ` · ${selectedBuildingReport.roadBonusNotesPt[0]}`
-                          : ''}
-                        {selectedBuildingReport.seasonalNotePt ? (
-                          <span className="text-sky-900">
-                            {(selectedBuildingReport.workersRequired > 0 ||
-                            selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                            selectedBuildingReport.logisticsEfficiencyPct !== 100
-                              ? ' · '
-                              : '') + selectedBuildingReport.seasonalNotePt}
-                          </span>
-                        ) : null}
-                        {selectedBuildingReport.reasonPt ? (
-                          <span className="text-rose-700 font-bold">
-                            {(selectedBuildingReport.workersRequired > 0 ||
-                            selectedBuildingReport.locationEfficiencyPct !== 100 ||
-                            selectedBuildingReport.logisticsEfficiencyPct !== 100 ||
-                            selectedBuildingReport.seasonalNotePt
-                              ? ' · '
-                              : '') + selectedBuildingReport.reasonPt}
-                          </span>
-                        ) : null}
-                      </p>
-                    )}
+                  {selectedFortificationReport && !isNewBuildInProgress && (
+                    <p
+                      data-testid="desktop-defense-summary"
+                      className="text-[11px] font-semibold text-emerald-900 mt-0.5 flex items-center gap-1.5"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                      <span>{selectedFortificationReport.tacticalSummaryPt}</span>
+                    </p>
+                  )}
 
-                  {selectedBuildingReport && !isNewBuildInProgress && (
-                    <BuildingChainInspector report={selectedBuildingReport} compact />
+                  {selectedBuildingReport?.reasonPt && !isNewBuildInProgress && (
+                    <p className="text-[11px] font-bold text-rose-700 mt-0.5">
+                      {selectedBuildingReport.reasonPt}
+                    </p>
                   )}
 
                   {isUpgradeInProgress && selectedHexConstruction && (
@@ -2184,16 +2218,6 @@ const GameHud = memo(function GameHud({
                       {selectedHexConstruction.totalTurns} turnos)
                     </p>
                   )}
-                  {selectedBuildingModules &&
-                    !isNewBuildInProgress &&
-                    selectedBuildingModules.installedModuleIds.length > 0 && (
-                      <p className="text-[11px] font-semibold text-emerald-900 mt-0.5">
-                        Módulos instalados:{' '}
-                        {selectedBuildingModules.installedModuleIds
-                          .map((id) => BUILDING_MODULES[id].labelPt)
-                          .join(' · ')}
-                      </p>
-                    )}
 
                   {selectedUpgradeEvaluation &&
                     !isUpgradeInProgress &&
@@ -2202,7 +2226,7 @@ const GameHud = memo(function GameHud({
                     selectedUpgradeEvaluation.nextTier && (
                       <p className="text-[11px] font-semibold text-[#5c5140] mt-0.5">
                         Evolução Nv. {toRomanLevel(selectedUpgradeEvaluation.nextTier.level)}:{' '}
-                        {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 5).join(' · ')}
+                        {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 4).join(' · ')}
                         {!selectedUpgradeEvaluation.canUpgrade &&
                           selectedUpgradeEvaluation.reasonPt && (
                             <span className="text-rose-700 font-bold">
@@ -2213,7 +2237,67 @@ const GameHud = memo(function GameHud({
                       </p>
                     )}
 
-                  {selectedTerrainInfo && (
+                  {/* Layer 3: Collapsible Advanced Details */}
+                  {showAdvancedDetails && selectedBuildingReport && !isNewBuildInProgress && (
+                    <div className="mt-1 space-y-1">
+                      {(selectedBuildingReport.workersRequired > 0 ||
+                        selectedBuildingReport.locationEfficiencyPct !== 100 ||
+                        selectedBuildingReport.logisticsEfficiencyPct !== 100 ||
+                        selectedBuildingReport.seasonalNotePt) && (
+                        <p className="text-[11px] font-semibold text-[#5c5140] tabular-nums">
+                          {selectedBuildingReport.workersRequired > 0
+                            ? `Trab.: ${selectedBuildingReport.workersAssigned}/${selectedBuildingReport.workersRequired}`
+                            : ''}
+                          {selectedBuildingReport.workersRequired > 0 &&
+                          (selectedBuildingReport.locationEfficiencyPct !== 100 ||
+                            selectedBuildingReport.logisticsEfficiencyPct !== 100)
+                            ? ' · '
+                            : ''}
+                          {selectedBuildingReport.locationEfficiencyPct !== 100
+                            ? `Eficiência local: ${selectedBuildingReport.locationEfficiencyPct}%`
+                            : ''}
+                          {selectedBuildingReport.locationBonusNotesPt.length > 0
+                            ? ` (${selectedBuildingReport.locationBonusNotesPt[0]})`
+                            : ''}
+                          {selectedBuildingReport.logisticsEfficiencyPct !== 100
+                            ? `${
+                                selectedBuildingReport.workersRequired > 0 ||
+                                selectedBuildingReport.locationEfficiencyPct !== 100
+                                  ? ' · '
+                                  : ''
+                              }Logística: ${selectedBuildingReport.logisticsEfficiencyPct}% (${selectedBuildingReport.logisticsStatusPt})`
+                            : ''}
+                          {selectedBuildingReport.roadBonusNotesPt.length > 0
+                            ? ` · ${selectedBuildingReport.roadBonusNotesPt[0]}`
+                            : ''}
+                          {selectedBuildingReport.seasonalNotePt ? (
+                            <span className="text-sky-900">
+                              {' · '}
+                              {selectedBuildingReport.seasonalNotePt}
+                            </span>
+                          ) : null}
+                        </p>
+                      )}
+                      {selectedBuildingModules &&
+                        selectedBuildingModules.installedModuleIds.length > 0 && (
+                          <p className="text-[11px] font-semibold text-emerald-900">
+                            Módulos instalados:{' '}
+                            {selectedBuildingModules.installedModuleIds
+                              .map((id) => BUILDING_MODULES[id].labelPt)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      {selectedFortificationReport &&
+                        selectedFortificationReport.notesPt.length > 0 && (
+                          <p className="text-[11px] font-medium text-[#3c3426]">
+                            Defesa tática: {selectedFortificationReport.notesPt.join(' · ')}
+                          </p>
+                        )}
+                      <BuildingChainInspector report={selectedBuildingReport} compact />
+                    </div>
+                  )}
+
+                  {selectedTerrainInfo && (!selectedHexHasConstruction || showAdvancedDetails) && (
                     <p
                       data-testid="desktop-terrain-info"
                       className="text-[11px] font-semibold text-[#1f2923] mt-0.5"
@@ -2255,29 +2339,27 @@ const GameHud = memo(function GameHud({
                     </p>
                   )}
 
-                  <p className="text-[11px] text-[#5c5140] mt-0.5">
-                    {selectedExpansion.owner === 'player'
-                      ? selectedHexConstruction
-                        ? 'Obra em andamento · Produzirá após a conclusão.'
-                        : selectedHexHasConstruction
-                          ? 'Seu território · Já possui uma construção.'
-                          : 'Seu território · Livre para construir.'
-                      : selectedHexFaction
-                        ? `${selectedHexFaction.namePt} · Relação: ${
-                            selectedHexFaction.relation === 'hostile'
-                              ? 'Hostil'
-                              : selectedHexFaction.relation === 'trade_pact'
-                                ? 'Comércio'
-                                : selectedHexFaction.relation === 'truce'
-                                  ? 'Trégua'
-                                  : 'Neutra'
-                          }`
-                        : selectedHexActiveExpansion
-                          ? `Incorporando território (faltam ${selectedHexActiveExpansion.turnsRemaining}/${selectedHexActiveExpansion.totalTurns} turnos · ${selectedHexActiveExpansion.workersCommitted} trab.)`
-                          : selectedExpansion.canExpand
-                            ? `Pronto para incorporar (${selectedExpansion.turnsRequired} ${selectedExpansion.turnsRequired === 1 ? 'turno' : 'turnos'} · ${selectedExpansion.workersRequired} trab.)`
-                            : getExpansionFailureMessage(selectedExpansion)}
-                  </p>
+                  {(selectedExpansion.owner !== 'player' || !selectedHexHasConstruction) && (
+                    <p className="text-[11px] text-[#5c5140] mt-0.5">
+                      {selectedExpansion.owner === 'player'
+                        ? 'Terreno livre · Escolha uma construção abaixo.'
+                        : selectedHexFaction
+                          ? `${selectedHexFaction.namePt} · Relação: ${
+                              selectedHexFaction.relation === 'hostile'
+                                ? 'Hostil'
+                                : selectedHexFaction.relation === 'trade_pact'
+                                  ? 'Comércio'
+                                  : selectedHexFaction.relation === 'truce'
+                                    ? 'Trégua'
+                                    : 'Neutra'
+                            }`
+                          : selectedHexActiveExpansion
+                            ? `Incorporando território (faltam ${selectedHexActiveExpansion.turnsRemaining}/${selectedHexActiveExpansion.totalTurns} turnos · ${selectedHexActiveExpansion.workersCommitted} trab.)`
+                            : selectedExpansion.canExpand
+                              ? `Pronto para incorporar (${selectedExpansion.turnsRequired} ${selectedExpansion.turnsRequired === 1 ? 'turno' : 'turnos'} · ${selectedExpansion.workersRequired} trab.)`
+                              : getExpansionFailureMessage(selectedExpansion)}
+                    </p>
+                  )}
                 </div>
 
                 {/* Desktop Selection Action Strip */}
@@ -2459,6 +2541,31 @@ const GameHud = memo(function GameHud({
                         {getExpansionButtonLabel(selectedExpansion)}
                       </button>
                     )}
+
+                  {(selectedBuildingReport || selectedCity) && !isNewBuildInProgress && (
+                    <button
+                      type="button"
+                      data-testid="desktop-details-toggle"
+                      onClick={() =>
+                        setDetailsExpandedHexKey((prev) =>
+                          prev === selectedHexKey ? null : selectedHexKey
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 h-9 rounded-xl font-display text-xs font-bold border border-[#c8ba9f] bg-[#f7f2e6] text-[#2a2319] hover:bg-[#efe8d8] whitespace-nowrap cursor-pointer"
+                    >
+                      {showAdvancedDetails ? (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                          Detalhes
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                          Detalhes
+                        </>
+                      )}
+                    </button>
+                  )}
 
                   <button
                     type="button"
