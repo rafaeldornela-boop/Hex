@@ -26,6 +26,7 @@ import {
   evaluateWorldAdjacencyPools,
   getForestWoodStock,
   getHexNeighbors,
+  isForestDepleted,
   resolveForestTimberChain,
   solveGrainProcessingChain,
   solveLocalCommerceChain,
@@ -468,6 +469,46 @@ export function computeBuildingLocationEfficiency(
       if (crystalNear) {
         factor += 0.2;
         notesPt.push('Cristal arcano (+20%)');
+      }
+      break;
+    }
+    case 'building-cabin': {
+      const ownTerrain = getHexTerrainAndResource(tile.q, tile.r, tile).terrainType;
+      const ownActiveForest = ownTerrain === 'forest' && !isForestDepleted(tile);
+      const adjActiveForest = neighborTiles.some(
+        (n) => n.exists && n.terrainType === 'forest' && !n.isForestDepleted
+      );
+      const anyDepletedForest =
+        (ownTerrain === 'forest' && isForestDepleted(tile)) ||
+        neighborTiles.some(
+          (n) => n.exists && n.terrainType === 'forest' && n.isForestDepleted
+        );
+      if (ownActiveForest || adjActiveForest) {
+        factor += 0.15;
+        notesPt.push('Floresta ativa para caça/coleta (+15%)');
+      } else if (anyDepletedForest) {
+        factor -= 0.15;
+        notesPt.push('Área florestal degradada (-15%)');
+      }
+      if (countTerrain('water') > 0) {
+        factor += 0.1;
+        notesPt.push('Coleta ribeirinha (+10%)');
+      }
+      break;
+    }
+    case 'building-townhall': {
+      const urbanNeighbors = neighborTiles.filter(
+        (n) =>
+          n.exists &&
+          n.isCompleteBuilding &&
+          (n.assetName === 'building-village' ||
+            n.assetName === 'building-house' ||
+            n.assetName === 'building-market')
+      ).length;
+      if (urbanNeighbors > 0) {
+        const bonus = Math.min(0.15, urbanNeighbors * 0.05);
+        factor += bonus;
+        notesPt.push(`Sede integrada ao assentamento (+${Math.round(bonus * 100)}%)`);
       }
       break;
     }
@@ -1008,7 +1049,7 @@ export function computeTurnEconomyBreakdown(params: {
     key: string;
     q: number;
     r: number;
-    assetName: 'dirt-lumber' | 'building-smelter';
+    assetName: 'dirt-lumber' | 'building-smelter' | 'building-cabin';
     woodDemand: number;
     allowOwnTile: boolean;
   }> = [];
@@ -1037,6 +1078,23 @@ export function computeTurnEconomyBreakdown(params: {
         woodDemand: DEFAULT_ADJACENCY_CONFIG.smelter.woodFuelPerTurn * workerRatio,
         allowOwnTile: false,
       });
+    } else if (item.assetName === 'building-cabin') {
+      const cabinWoodDemand = Math.max(
+        0,
+        (item.stats.production.wood * (1 + item.modEff.prodPct.wood) +
+          item.modEff.forestPressureDelta) *
+          workerRatio
+      );
+      if (cabinWoodDemand > 0) {
+        timberConsumers.push({
+          key: item.key,
+          q: item.tile.q,
+          r: item.tile.r,
+          assetName: 'building-cabin',
+          woodDemand: cabinWoodDemand,
+          allowOwnTile: true,
+        });
+      }
     }
   }
 
@@ -1377,6 +1435,25 @@ export function computeTurnEconomyBreakdown(params: {
       timberRatio = neededTimber > 0 ? Math.min(1, suppliedTimber / neededTimber) : 0;
     }
 
+    let cabinTimberFactor = 1;
+    let cabinHuntingFactor = 1;
+    if (item.assetName === 'building-cabin') {
+      const cabinWoodDemand = Math.max(
+        0,
+        (item.stats.production.wood * (1 + item.modEff.prodPct.wood) +
+          item.modEff.forestPressureDelta) *
+          workerRatio
+      );
+      const suppliedCabinTimber = forestTimber.timberSuppliedByConsumerKey[item.key] ?? 0;
+      cabinTimberFactor =
+        cabinWoodDemand > 0 ? Math.min(1, suppliedCabinTimber / cabinWoodDemand) : 0;
+
+      const huntAllocRatio =
+        adjacencyPools.hunting.consumersByKey[item.key]?.fulfillmentRatio ?? 0;
+      cabinHuntingFactor =
+        huntAllocRatio > 0 ? 0.65 + 0.5 * Math.min(1, huntAllocRatio) : 0.45;
+    }
+
     const pastureRatio =
       item.assetName === 'building-sheep'
         ? (adjacencyPools.pasture.consumersByKey[item.key]?.fulfillmentRatio ?? 0)
@@ -1519,7 +1596,8 @@ export function computeTurnEconomyBreakdown(params: {
           effSeasonWood *
           effWeatherWood *
           regForestryMult *
-          combinedFactor
+          combinedFactor *
+          cabinTimberFactor
       ),
       stone: Math.round(
         mineBase.stone *
@@ -1544,7 +1622,8 @@ export function computeTurnEconomyBreakdown(params: {
                 effWeatherFood *
                 combinedFactor *
                 chainNetMult *
-                terrainMult
+                terrainMult *
+                cabinHuntingFactor
             ),
       ore: Math.round(
         mineBase.ore *
@@ -2141,6 +2220,37 @@ export function computeTurnEconomyBreakdown(params: {
           }
         }
       }
+    } else if (item.assetName === 'building-cabin') {
+      const hAlloc = adjacencyPools.hunting.consumersByKey[item.key];
+      const huntAlloc = Math.round((hAlloc?.allocated ?? 0) * 10) / 10;
+      const timberSupplied = forestTimber.timberSuppliedByConsumerKey[item.key] ?? 0;
+      const ownStock = getForestWoodStock(item.tile);
+      const activeForestStocks = item.chainAdj.activeForestNeighborKeys
+        .map((fk) => getForestWoodStock(worldState.hexes[fk]))
+        .reduce((a, b) => a + b, 0);
+      const availableWood = activeForestStocks > 0 ? activeForestStocks : ownStock;
+      resourceOriginPt =
+        huntAlloc > 0
+          ? 'Caça & coleta em floresta ativa'
+          : 'Coleta básica (sem floresta ativa)';
+      capacitySummaryPt = `Caça: ${huntAlloc}/${hAlloc?.demand ?? 3} · Estoque mad.: ${Math.round(availableWood)} (${Math.round(timberSupplied)}/t)`;
+      if (item.modEff.forestPressureDelta > 0) {
+        penaltySummaryPt.push(
+          `Acampamento de Lenhadores (+${item.modEff.forestPressureDelta} pressão/t na floresta)`
+        );
+      }
+      if (availableWood <= 0 && (isForestDepleted(item.tile) || item.chainAdj.activeForestNeighborKeys.length === 0)) {
+        penaltySummaryPt.push('Área sem floresta produtiva: coleta reduzida.');
+      }
+    } else if (item.assetName === 'building-townhall') {
+      const adminCap =
+        3 +
+        (item.level >= 2 ? 2 : 0) +
+        (item.level >= 3 ? 2 : 0) +
+        item.modEff.adminCapacityBonus;
+      const totalStorage = item.stats.storageBonus + item.modEff.storageGeneralBonus;
+      resourceOriginPt = 'Administração territorial · Sede municipal';
+      capacitySummaryPt = `+${adminCap} Cap. Território · +${totalStorage} Armazém · Nv.${item.level}`;
     } else if (item.assetName === 'building-market') {
       const mRep = commerceChain.marketsByKey[item.key];
       if (mRep) {

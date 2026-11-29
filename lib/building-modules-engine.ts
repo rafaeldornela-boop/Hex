@@ -14,7 +14,9 @@ export type BuildingModuleCategory =
   | 'maritime'
   | 'residential'
   | 'academic'
-  | 'military';
+  | 'military'
+  | 'frontier'
+  | 'civic';
 
 export type BuildingModuleId =
   | 'farm_silo'
@@ -51,7 +53,18 @@ export type BuildingModuleId =
   | 'acad_observatory'
   | 'mil_armory'
   | 'mil_beacon'
-  | 'mil_training_yard';
+  | 'mil_training_yard'
+  | 'cabin_hunters'
+  | 'cabin_foraging'
+  | 'cabin_lumber_camp'
+  | 'cabin_tracking_post'
+  | 'cabin_storehouse'
+  | 'townhall_council_house'
+  | 'townhall_municipal_warehouse'
+  | 'townhall_tax_office'
+  | 'townhall_works_office'
+  | 'townhall_archive'
+  | 'townhall_admin_garrison';
 
 export type BuildingModuleStatus = 'built' | 'building' | 'available' | 'blocked';
 
@@ -90,7 +103,18 @@ export type BuildingModuleVisualKind =
   | 'observatory'
   | 'armory'
   | 'watch_beacon'
-  | 'training_yard';
+  | 'training_yard'
+  | 'hunters_lodge'
+  | 'foraging_rack'
+  | 'lumber_camp'
+  | 'tracking_post'
+  | 'cabin_storehouse'
+  | 'council_house'
+  | 'municipal_warehouse'
+  | 'tax_office'
+  | 'works_office'
+  | 'civic_archive'
+  | 'admin_garrison';
 
 export interface BuildingModuleVisualSpec {
   kind: BuildingModuleVisualKind;
@@ -123,6 +147,9 @@ export interface BuildingModuleEffect {
   maintenanceDelta?: number;
   urbanQualityBonus?: number;
   logisticsBonusPct?: number;
+  adminCapacityBonus?: number;
+  influenceBonus?: number;
+  forestPressureDelta?: number;
   seasonalResilience?: number;
   winterResilience?: number;
   droughtResilience?: number;
@@ -184,6 +211,9 @@ export interface AggregatedTileModuleEffects {
   maintenanceDelta: number;
   urbanQualityBonus: number;
   logisticsBonusPct: number;
+  adminCapacityBonus: number;
+  influenceBonus: number;
+  forestPressureDelta: number;
   seasonalResilience: number;
   winterResilience: number;
   droughtResilience: number;
@@ -206,8 +236,6 @@ function makeCost(partial: Partial<ResourceCost>): ResourceCost {
 
 const AGRO_ASSETS = ['building-farm', 'building-mill', 'building-sheep', 'building-watermill'];
 const RESIDENTIAL_ASSETS = [
-  'building-townhall',
-  'building-cabin',
   'building-house',
   'building-village',
   'unit-mansion',
@@ -769,6 +797,188 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     },
     visual: { kind: 'training_yard', footprintRadius: 0.09, defaultOffset: [-0.22, 0.22] },
   },
+
+  // ======================== CABANA (FRONTIER) ========================
+  cabin_hunters: {
+    id: 'cabin_hunters',
+    category: 'frontier',
+    labelPt: 'Cabana de Caçadores',
+    summaryPt: '+35% Alimento (caça) · +1 Ouro · +1 Defesa',
+    compatibleAssets: ['building-cabin'],
+    baseCost: makeCost({ gold: 55, wood: 10, stone: 2 }),
+    buildTimeTurns: 1,
+    requiredTech: null,
+    effects: {
+      prodPct: { food: 0.35 },
+      flatGold: 1,
+      defenseBonus: 1,
+    },
+    visual: { kind: 'hunters_lodge', footprintRadius: 0.08, defaultOffset: [0.27, -0.14] },
+  },
+  cabin_foraging: {
+    id: 'cabin_foraging',
+    category: 'frontier',
+    labelPt: 'Posto de Coleta',
+    summaryPt: '+25% Alimento · +25% Madeira · +15% proteção sazonal',
+    compatibleAssets: ['building-cabin'],
+    baseCost: makeCost({ gold: 50, wood: 10 }),
+    buildTimeTurns: 1,
+    requiredTech: null,
+    effects: {
+      prodPct: { food: 0.25, wood: 0.25 },
+      seasonalResilience: 0.15,
+    },
+    visual: { kind: 'foraging_rack', footprintRadius: 0.075, defaultOffset: [-0.25, 0.18] },
+  },
+  cabin_lumber_camp: {
+    id: 'cabin_lumber_camp',
+    category: 'frontier',
+    labelPt: 'Acampamento de Lenhadores',
+    summaryPt: '+60% Madeira · aumenta pressão sobre a floresta',
+    compatibleAssets: ['building-cabin'],
+    baseCost: makeCost({ gold: 65, wood: 12, stone: 4 }),
+    buildTimeTurns: 1,
+    requiredTech: null,
+    effects: {
+      prodPct: { wood: 0.6 },
+      forestPressureDelta: 2,
+      regionalWeights: { forestry: 2 },
+    },
+    visual: { kind: 'lumber_camp', footprintRadius: 0.085, defaultOffset: [-0.26, -0.18] },
+  },
+  cabin_tracking_post: {
+    id: 'cabin_tracking_post',
+    category: 'frontier',
+    labelPt: 'Posto de Rastreamento',
+    summaryPt: '+1 Ciência · +15% Ouro · +1.5 Influência territorial',
+    compatibleAssets: ['building-cabin'],
+    baseCost: makeCost({ gold: 75, wood: 12, stone: 6 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      flatScience: 1,
+      prodPct: { gold: 0.15 },
+      influenceBonus: 1.5,
+    },
+    visual: { kind: 'tracking_post', footprintRadius: 0.075, defaultOffset: [0.28, 0.14] },
+  },
+  cabin_storehouse: {
+    id: 'cabin_storehouse',
+    category: 'frontier',
+    labelPt: 'Armazém da Cabana',
+    summaryPt: '+25 Armazém Geral · +20 Armazém de Alimento · +20% proteção no inverno',
+    compatibleAssets: ['building-cabin'],
+    baseCost: makeCost({ gold: 70, wood: 14, stone: 6 }),
+    buildTimeTurns: 1,
+    requiredTech: null,
+    effects: {
+      storageGeneralBonus: 25,
+      storageFoodBonus: 20,
+      winterResilience: 0.2,
+    },
+    visual: { kind: 'cabin_storehouse', footprintRadius: 0.085, defaultOffset: [0.0, 0.31] },
+  },
+
+  // ======================== PREFEITURA (CIVIC) ========================
+  townhall_council_house: {
+    id: 'townhall_council_house',
+    category: 'civic',
+    labelPt: 'Casa do Conselho',
+    summaryPt: '+2 Cap. Território · +2 Influência · +15% Ouro · +2 Qualidade Urbana',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 145, wood: 18, stone: 18 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      adminCapacityBonus: 2,
+      influenceBonus: 2,
+      prodPct: { gold: 0.15 },
+      urbanQualityBonus: 2,
+    },
+    visual: { kind: 'council_house', footprintRadius: 0.09, defaultOffset: [0.3, -0.06] },
+  },
+  townhall_municipal_warehouse: {
+    id: 'townhall_municipal_warehouse',
+    category: 'civic',
+    labelPt: 'Armazém Municipal',
+    summaryPt: '+60 Armazém Geral · +30 Armazém de Alimento · +10% Logística',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 135, wood: 22, stone: 16 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      storageGeneralBonus: 60,
+      storageFoodBonus: 30,
+      logisticsBonusPct: 0.1,
+    },
+    visual: { kind: 'municipal_warehouse', footprintRadius: 0.09, defaultOffset: [-0.3, 0.06] },
+  },
+  townhall_tax_office: {
+    id: 'townhall_tax_office',
+    category: 'civic',
+    labelPt: 'Casa Fiscal',
+    summaryPt: '+35% Ouro · +4 Ouro fixo por turno',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 150, wood: 14, stone: 16 }),
+    buildTimeTurns: 2,
+    requiredTech: 'trade',
+    effects: {
+      prodPct: { gold: 0.35 },
+      flatGold: 4,
+      maintenanceDelta: 1,
+      regionalWeights: { commercial: 2 },
+    },
+    visual: { kind: 'tax_office', footprintRadius: 0.085, defaultOffset: [0.22, 0.23] },
+  },
+  townhall_works_office: {
+    id: 'townhall_works_office',
+    category: 'civic',
+    labelPt: 'Escritório de Obras',
+    summaryPt: '+15% Logística · +1 Cap. Território · +20% resistência sazonal',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 155, wood: 20, stone: 20 }),
+    buildTimeTurns: 2,
+    requiredTech: 'construction',
+    effects: {
+      logisticsBonusPct: 0.15,
+      adminCapacityBonus: 1,
+      seasonalResilience: 0.2,
+    },
+    visual: { kind: 'works_office', footprintRadius: 0.085, defaultOffset: [-0.22, -0.23] },
+  },
+  townhall_archive: {
+    id: 'townhall_archive',
+    category: 'civic',
+    labelPt: 'Arquivo Municipal',
+    summaryPt: '+2 Ciência · +35% Ciência · +1 Qualidade Urbana',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 160, wood: 16, stone: 18 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      flatScience: 2,
+      prodPct: { science: 0.35 },
+      urbanQualityBonus: 1,
+      regionalWeights: { academic: 2 },
+    },
+    visual: { kind: 'civic_archive', footprintRadius: 0.085, defaultOffset: [0.22, -0.23] },
+  },
+  townhall_admin_garrison: {
+    id: 'townhall_admin_garrison',
+    category: 'civic',
+    labelPt: 'Guarnição Administrativa',
+    summaryPt: '+6 Defesa · +1.5 Influência local',
+    compatibleAssets: ['building-townhall'],
+    baseCost: makeCost({ gold: 145, wood: 14, stone: 20, metal: 2 }),
+    buildTimeTurns: 2,
+    requiredTech: 'military',
+    effects: {
+      defenseBonus: 6,
+      influenceBonus: 1.5,
+      maintenanceDelta: 1,
+    },
+    visual: { kind: 'admin_garrison', footprintRadius: 0.085, defaultOffset: [-0.23, 0.22] },
+  },
 };
 
 const ASSET_MODULE_SLOT_OVERRIDES: Partial<
@@ -804,10 +1014,11 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     res_lighting: [0.0, 0.32],
   },
   'building-cabin': {
-    res_extension: [0.28, -0.15],
-    res_well: [-0.24, 0.2],
-    res_lighting: [0.33, 0.04],
-    res_plaza: [-0.14, 0.3],
+    cabin_hunters: [0.27, -0.14],
+    cabin_foraging: [-0.25, 0.18],
+    cabin_lumber_camp: [-0.26, -0.18],
+    cabin_tracking_post: [0.28, 0.14],
+    cabin_storehouse: [0.0, 0.31],
   },
   'building-village': {
     res_extension: [-0.33, 0.0],
@@ -831,10 +1042,12 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     mil_armory: [-0.36, -0.14],
   },
   'building-townhall': {
-    res_extension: [0.3, -0.05],
-    res_well: [-0.3, 0.05],
-    res_lighting: [0.22, 0.22],
-    res_plaza: [-0.22, -0.22],
+    townhall_council_house: [0.3, -0.06],
+    townhall_municipal_warehouse: [-0.3, 0.06],
+    townhall_tax_office: [0.22, 0.23],
+    townhall_works_office: [-0.22, -0.23],
+    townhall_archive: [0.22, -0.23],
+    townhall_admin_garrison: [-0.23, 0.22],
   },
   'building-wizard-tower': {
     acad_library: [-0.34, 0.0],
@@ -1009,6 +1222,9 @@ export function aggregateTileModuleEffects(
     maintenanceDelta: 0,
     urbanQualityBonus: 0,
     logisticsBonusPct: 0,
+    adminCapacityBonus: 0,
+    influenceBonus: 0,
+    forestPressureDelta: 0,
     seasonalResilience: 0,
     winterResilience: 0,
     droughtResilience: 0,
@@ -1041,6 +1257,9 @@ export function aggregateTileModuleEffects(
     result.maintenanceDelta += eff.maintenanceDelta ?? 0;
     result.urbanQualityBonus += eff.urbanQualityBonus ?? 0;
     result.logisticsBonusPct += eff.logisticsBonusPct ?? 0;
+    result.adminCapacityBonus += eff.adminCapacityBonus ?? 0;
+    result.influenceBonus += eff.influenceBonus ?? 0;
+    result.forestPressureDelta += eff.forestPressureDelta ?? 0;
     result.seasonalResilience += eff.seasonalResilience ?? 0;
     result.winterResilience += eff.winterResilience ?? 0;
     result.droughtResilience += eff.droughtResilience ?? 0;

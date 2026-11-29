@@ -2539,11 +2539,16 @@ export class HexSceneController {
     assetName: string,
     level: number,
     isUnderConstruction: boolean,
-    modules: readonly string[] = []
+    modules: readonly string[] = [],
+    owner: HexOwner = 'player'
   ): THREE.Group | null {
     if (isUnderConstruction) return null;
     const hasLanternBaseline = NIGHT_LANTERN_BUILDING_ASSETS.has(assetName);
-    if (level <= 1 && !hasLanternBaseline && modules.length === 0) return null;
+    const hasCustomLevel1 =
+      assetName === 'building-cabin' || assetName === 'building-townhall';
+    if (level <= 1 && !hasLanternBaseline && !hasCustomLevel1 && modules.length === 0) {
+      return null;
+    }
 
     const group = new THREE.Group();
     const yBase = getBuildingBaseSurfaceY(assetName);
@@ -2569,6 +2574,230 @@ export class HexSceneController {
     // Modular building attachments (independent of structural Nv. I-IV)
     if (modules.length > 0) {
       this.appendModuleAttachments(group, assetName, level, modules);
+    }
+
+    // ==================== CABANA: EVOLUÇÃO VISUAL PROGRESSIVA ====================
+    if (assetName === 'building-cabin') {
+      // Nv. I+: pequena fogueira/acampamento de caçadores na entrada
+      const hearthGeo = this.getSharedUpgradeGeo(
+        'cabin-hearth',
+        () => new THREE.CylinderGeometry(0.036, 0.044, 0.014, 6)
+      );
+      const emberGeo = this.getSharedUpgradeGeo(
+        'cabin-ember',
+        () => new THREE.SphereGeometry(0.02, 6, 5)
+      );
+      const hearth = new THREE.Mesh(hearthGeo, this.upgradeStoneMat);
+      hearth.position.set(0.14, yBase + 0.006, 0.18);
+      const ember = new THREE.Mesh(emberGeo, this.nightLanternGlowMat);
+      ember.position.set(0.14, yBase + 0.018, 0.18);
+      group.add(hearth, ember);
+
+      if (level >= 2) {
+        // Cabana II — Posto de Caça e Coleta: deck de madeira, cercado e toldo de coleta
+        const deckGeo = this.getSharedUpgradeGeo(
+          'cabin-deck',
+          () => new THREE.CylinderGeometry(0.32, 0.34, 0.024, 6)
+        );
+        const deck = new THREE.Mesh(deckGeo, this.upgradeTimberMat);
+        deck.position.set(0, yBase - 0.008, 0);
+        group.add(deck);
+
+        const rackPostGeo = this.getSharedUpgradeGeo(
+          'cabin-rack-post',
+          () => new THREE.BoxGeometry(0.016, 0.09, 0.016)
+        );
+        const canopyGeo = this.getSharedUpgradeGeo(
+          'cabin-canopy',
+          () => new THREE.BoxGeometry(0.16, 0.016, 0.11)
+        );
+        const p1 = new THREE.Mesh(rackPostGeo, this.upgradeTimberMat);
+        p1.position.set(-0.18, yBase + 0.045, 0.12);
+        const p2 = new THREE.Mesh(rackPostGeo, this.upgradeTimberMat);
+        p2.position.set(-0.04, yBase + 0.045, 0.12);
+        const canopy = new THREE.Mesh(canopyGeo, this.upgradeCanvasMat);
+        canopy.position.set(-0.11, yBase + 0.092, 0.12);
+        canopy.rotation.x = 0.22;
+        group.add(p1, p2, canopy);
+
+        const treeTemplate = this.modelCache.get('unit-tree');
+        if (treeTemplate) {
+          const treeClone = treeTemplate.clone(true);
+          this.applyOwnerMaterials(treeClone, 'neutral', false);
+          treeClone.scale.setScalar(0.34);
+          treeClone.position.set(0.24, yBase - 0.02, -0.2);
+          group.add(treeClone);
+        }
+      }
+
+      if (level >= 3) {
+        // Cabana III — Posto Permanente de Exploração: base em pedra, torre de vigia e depósito
+        const baseGeo = this.getSharedUpgradeGeo(
+          'cabin-stone-base',
+          () => new THREE.CylinderGeometry(0.37, 0.4, 0.036, 6)
+        );
+        const base = new THREE.Mesh(baseGeo, this.upgradeStoneMat);
+        base.position.set(0, plinthY + 0.016, 0);
+        group.add(base);
+
+        const towerTemplate = this.modelCache.get('unit-tower');
+        if (towerTemplate) {
+          const towerClone = towerTemplate.clone(true);
+          this.applyOwnerMaterials(towerClone, owner, false);
+          towerClone.scale.setScalar(0.38);
+          towerClone.position.set(-0.22, yBase + 0.01, -0.18);
+          group.add(towerClone);
+        } else {
+          const watchGeo = this.getSharedUpgradeGeo(
+            'cabin-watch-body',
+            () => new THREE.BoxGeometry(0.09, 0.22, 0.09)
+          );
+          const watchRoofGeo = this.getSharedUpgradeGeo(
+            'cabin-watch-roof',
+            () => new THREE.ConeGeometry(0.08, 0.08, 4)
+          );
+          const wBody = new THREE.Mesh(watchGeo, this.upgradeTimberMat);
+          wBody.position.set(-0.22, yBase + 0.11, -0.18);
+          const wRoof = new THREE.Mesh(watchRoofGeo, this.upgradeRoofMat);
+          wRoof.position.set(-0.22, yBase + 0.25, -0.18);
+          wRoof.rotation.y = Math.PI / 4;
+          group.add(wBody, wRoof);
+        }
+
+        const bannerPoleGeo = this.getSharedUpgradeGeo(
+          'cabin-banner-pole',
+          () => new THREE.CylinderGeometry(0.01, 0.012, 0.24, 5)
+        );
+        const bannerClothGeo = this.getSharedUpgradeGeo(
+          'cabin-banner-cloth',
+          () => new THREE.BoxGeometry(0.08, 0.05, 0.012)
+        );
+        const bPole = new THREE.Mesh(bannerPoleGeo, this.upgradeTimberMat);
+        bPole.position.set(0.22, yBase + 0.12, 0.14);
+        const bCloth = new THREE.Mesh(bannerClothGeo, this.upgradeRoofMat);
+        bCloth.position.set(0.26, yBase + 0.2, 0.14);
+        group.add(bPole, bCloth);
+      }
+
+      return group;
+    }
+
+    // ==================== PREFEITURA: EVOLUÇÃO VISUAL PROGRESSIVA ====================
+    if (assetName === 'building-townhall') {
+      // Nv. I+: mastro cívico frontal
+      const mastGeo = this.getSharedUpgradeGeo(
+        'th-mast',
+        () => new THREE.CylinderGeometry(0.012, 0.015, 0.26, 6)
+      );
+      const pennantGeo = this.getSharedUpgradeGeo(
+        'th-pennant',
+        () => new THREE.BoxGeometry(0.095, 0.048, 0.012)
+      );
+      const mast = new THREE.Mesh(mastGeo, this.upgradeTimberMat);
+      mast.position.set(0.19, yBase + 0.13, 0.24);
+      const pennant = new THREE.Mesh(pennantGeo, this.upgradeGoldMat);
+      pennant.position.set(0.24, yBase + 0.22, 0.24);
+      group.add(mast, pennant);
+
+      if (level >= 2) {
+        // Prefeitura II — Sede Municipal Estruturada: plinth de pedra, escadaria, ala lateral (building-house) e lanternas
+        const plinthGeo = this.getSharedUpgradeGeo(
+          'tier-plinth',
+          () => new THREE.CylinderGeometry(0.41, 0.44, 0.048, 6)
+        );
+        const plinth = new THREE.Mesh(plinthGeo, this.upgradeStoneMat);
+        plinth.position.set(0, plinthY + 0.018, 0);
+        group.add(plinth);
+
+        const stepGeo = this.getSharedUpgradeGeo(
+          'th-steps',
+          () => new THREE.BoxGeometry(0.16, 0.032, 0.08)
+        );
+        const steps = new THREE.Mesh(stepGeo, this.upgradeStoneMat);
+        steps.position.set(0, yBase + 0.016, 0.26);
+        group.add(steps);
+
+        const wingTemplate = this.modelCache.get('building-house');
+        if (wingTemplate) {
+          const wingClone = wingTemplate.clone(true);
+          this.applyOwnerMaterials(wingClone, owner, false);
+          wingClone.scale.setScalar(0.54);
+          wingClone.position.set(0.24, yBase - 0.08, -0.06);
+          wingClone.rotation.y = Math.PI / 6;
+          group.add(wingClone);
+        } else {
+          const annexGeo = this.getSharedUpgradeGeo(
+            'tier-annex',
+            () => new THREE.BoxGeometry(0.16, 0.14, 0.16)
+          );
+          const annexRoofGeo = this.getSharedUpgradeGeo(
+            'tier-annex-roof',
+            () => new THREE.ConeGeometry(0.135, 0.1, 4)
+          );
+          const annex = new THREE.Mesh(annexGeo, this.upgradeStoneMat);
+          annex.position.set(0.26, yBase + 0.09, -0.1);
+          const roof = new THREE.Mesh(annexRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0.26, yBase + 0.21, -0.1);
+          roof.rotation.y = Math.PI / 4;
+          group.add(annex, roof);
+        }
+
+        const orbGeo2 = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const postGeo2 = this.getSharedUpgradeGeo(
+          'lantern-post',
+          () => new THREE.CylinderGeometry(0.014, 0.02, 0.14, 5)
+        );
+        const post2 = new THREE.Mesh(postGeo2, this.upgradeTimberMat);
+        post2.position.set(0.28, yBase + 0.07, 0.22);
+        const orb2 = new THREE.Mesh(orbGeo2, this.nightLanternGlowMat);
+        orb2.position.set(0.28, yBase + 0.15, 0.22);
+        group.add(post2, orb2);
+      }
+
+      if (level >= 3) {
+        // Prefeitura III — Centro Administrativo Regional: torre cívica (unit-tower), pórtico dourado e luminárias
+        const towerTemplate = this.modelCache.get('unit-tower');
+        if (towerTemplate) {
+          const towerClone = towerTemplate.clone(true);
+          this.applyOwnerMaterials(towerClone, owner, false);
+          towerClone.scale.setScalar(0.42);
+          towerClone.position.set(-0.24, yBase + 0.01, -0.18);
+          group.add(towerClone);
+        } else {
+          const turretGeo = this.getSharedUpgradeGeo(
+            'tier3-turret',
+            () => new THREE.CylinderGeometry(0.075, 0.09, 0.28, 6)
+          );
+          const spireGeo = this.getSharedUpgradeGeo(
+            'tier3-spire',
+            () => new THREE.ConeGeometry(0.105, 0.16, 6)
+          );
+          const turret = new THREE.Mesh(turretGeo, this.upgradeStoneMat);
+          turret.position.set(-0.24, yBase + 0.16, -0.18);
+          const spire = new THREE.Mesh(spireGeo, this.upgradeRoofMat);
+          spire.position.set(-0.24, yBase + 0.38, -0.18);
+          group.add(turret, spire);
+        }
+
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.34, 0.22);
+        const orbGeo3 = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const clockGlow = new THREE.Mesh(orbGeo3, this.nightLanternGlowMat);
+        clockGlow.position.set(-0.24, yBase + 0.44, -0.18);
+        group.add(crest, clockGlow);
+      }
+
+      return group;
     }
 
     if (level < 2) {
@@ -3564,6 +3793,178 @@ export class HexSceneController {
           const spear = new THREE.Mesh(lampPoleGeo, this.upgradeDarkMetalMat);
           spear.position.set(0.056, 0.055, -0.045);
           sub.add(pad, rack, t1, t2, spear);
+          break;
+        }
+        case 'hunters_lodge': {
+          const lodgeBody = new THREE.Mesh(shopBodyGeo, this.upgradeTimberMat);
+          lodgeBody.scale.set(0.85, 0.85, 0.85);
+          lodgeBody.position.set(0, 0.036, 0);
+          const lodgeRoof = new THREE.Mesh(shopRoofGeo, this.upgradeRoofMat);
+          lodgeRoof.scale.set(0.85, 0.85, 0.85);
+          lodgeRoof.position.set(0, 0.095, 0);
+          lodgeRoof.rotation.y = Math.PI / 4;
+          const rack = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-hunt-rack', () => new THREE.BoxGeometry(0.06, 0.048, 0.014)),
+            this.upgradeCanvasMat
+          );
+          rack.position.set(0, 0.026, 0.054);
+          sub.add(lodgeBody, lodgeRoof, rack);
+          break;
+        }
+        case 'foraging_rack': {
+          const table = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-forage-tbl', () => new THREE.BoxGeometry(0.095, 0.034, 0.065)),
+            this.upgradeTimberMat
+          );
+          table.position.set(0, 0.017, 0);
+          const canopy = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-forage-canopy', () => new THREE.BoxGeometry(0.105, 0.014, 0.075)),
+            this.upgradeCanvasMat
+          );
+          canopy.position.set(0, 0.068, 0);
+          canopy.rotation.x = 0.2;
+          const p1 = new THREE.Mesh(lampPoleGeo, this.upgradeTimberMat);
+          p1.position.set(-0.042, 0.035, -0.024);
+          const p2 = new THREE.Mesh(lampPoleGeo, this.upgradeTimberMat);
+          p2.position.set(0.042, 0.035, -0.024);
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
+          crate.position.set(0.028, 0.044, 0.01);
+          sub.add(table, canopy, p1, p2, crate);
+          break;
+        }
+        case 'lumber_camp': {
+          const log1 = new THREE.Mesh(logSmGeo, this.upgradeTimberMat);
+          log1.rotation.z = Math.PI / 2;
+          log1.position.set(0, 0.016, 0.018);
+          const log2 = new THREE.Mesh(logSmGeo, this.upgradeTimberMat);
+          log2.rotation.z = Math.PI / 2;
+          log2.position.set(0, 0.016, -0.018);
+          const log3 = new THREE.Mesh(logSmGeo, this.upgradeTimberMat);
+          log3.rotation.z = Math.PI / 2;
+          log3.position.set(0, 0.042, 0);
+          const stump = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-stump', () => new THREE.CylinderGeometry(0.026, 0.032, 0.032, 6)),
+            this.upgradeTimberMat
+          );
+          stump.position.set(0.055, 0.016, 0.035);
+          sub.add(log1, log2, log3, stump);
+          break;
+        }
+        case 'tracking_post': {
+          const post = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-track-post', () => new THREE.CylinderGeometry(0.02, 0.028, 0.14, 6)),
+            this.upgradeTimberMat
+          );
+          post.position.set(0, 0.07, 0);
+          const platform = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-track-plat', () => new THREE.BoxGeometry(0.075, 0.016, 0.075)),
+            this.upgradeTimberMat
+          );
+          platform.position.set(0, 0.135, 0);
+          const beacon = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          beacon.position.set(0, 0.165, 0);
+          sub.add(post, platform, beacon);
+          break;
+        }
+        case 'cabin_storehouse': {
+          const base = new THREE.Mesh(whBaseGeo, this.upgradeTimberMat);
+          base.scale.set(0.85, 0.85, 0.85);
+          base.position.set(0, 0.026, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
+          roof.scale.set(0.85, 0.85, 0.85);
+          roof.position.set(0, 0.082, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeCanvasMat);
+          crate.position.set(0.052, 0.015, 0.035);
+          sub.add(base, roof, crate);
+          break;
+        }
+        case 'council_house': {
+          const hall = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-council-hall', () => new THREE.BoxGeometry(0.125, 0.095, 0.105)),
+            this.upgradeStoneMat
+          );
+          hall.position.set(0, 0.048, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0, 0.125, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crest = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          crest.position.set(0, 0.168, 0);
+          const win = new THREE.Mesh(winSmGeo, this.nightLanternGlowMat);
+          win.position.set(0, 0.054, 0.054);
+          sub.add(hall, roof, crest, win);
+          break;
+        }
+        case 'municipal_warehouse': {
+          const base = new THREE.Mesh(whBaseGeo, this.upgradeStoneMat);
+          base.position.set(0, 0.029, 0);
+          const loft = new THREE.Mesh(whLoftGeo, this.upgradeTimberMat);
+          loft.position.set(0, 0.078, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0, 0.132, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
+          crate.position.set(0.056, 0.015, 0.045);
+          sub.add(base, loft, roof, crate);
+          break;
+        }
+        case 'tax_office': {
+          const body = new THREE.Mesh(shopBodyGeo, this.upgradeStoneMat);
+          body.position.set(0, 0.042, 0);
+          const roof = new THREE.Mesh(shopRoofGeo, this.upgradeGoldMat);
+          roof.position.set(0, 0.115, 0);
+          roof.rotation.y = Math.PI / 4;
+          const win = new THREE.Mesh(winSmGeo, this.nightLanternGlowMat);
+          win.position.set(0, 0.048, 0.048);
+          sub.add(body, roof, win);
+          break;
+        }
+        case 'works_office': {
+          const body = new THREE.Mesh(shopBodyGeo, this.upgradeTimberMat);
+          body.position.set(0, 0.042, 0);
+          const roof = new THREE.Mesh(shopRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0, 0.115, 0);
+          roof.rotation.y = Math.PI / 4;
+          const beam = new THREE.Mesh(logSmGeo, this.upgradeDarkMetalMat);
+          beam.position.set(0.056, 0.05, 0);
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeStoneMat);
+          crate.position.set(-0.056, 0.015, 0.036);
+          sub.add(body, roof, beam, crate);
+          break;
+        }
+        case 'civic_archive': {
+          const body = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-arch-body', () => new THREE.BoxGeometry(0.115, 0.092, 0.105)),
+            this.upgradeStoneMat
+          );
+          body.position.set(0, 0.046, 0);
+          const dome = new THREE.Mesh(
+            this.getSharedUpgradeGeo(
+              'mod-arch-dome',
+              () => new THREE.SphereGeometry(0.046, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55)
+            ),
+            this.upgradeRoofMat
+          );
+          dome.position.set(0, 0.092, 0);
+          const win = new THREE.Mesh(winSmGeo, this.nightLanternGlowMat);
+          win.position.set(0, 0.052, 0.054);
+          sub.add(body, dome, win);
+          break;
+        }
+        case 'admin_garrison': {
+          const tower = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gar-tower', () => new THREE.CylinderGeometry(0.052, 0.06, 0.145, 6)),
+            this.upgradeStoneMat
+          );
+          tower.position.set(0, 0.072, 0);
+          const cap = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gar-cap', () => new THREE.ConeGeometry(0.065, 0.06, 6)),
+            this.upgradeRoofMat
+          );
+          cap.position.set(0, 0.172, 0);
+          const torch = new THREE.Mesh(emberOrbGeo, this.nightLanternGlowMat);
+          torch.position.set(0, 0.15, 0.052);
+          sub.add(tower, cap, torch);
           break;
         }
         default: {
@@ -4805,6 +5206,14 @@ export class HexSceneController {
       const asset = HEX_ASSETS[tile.structureIndex];
       if (!asset) continue;
       uniqueNames.add(asset.name);
+      if (asset.name === 'building-townhall') {
+        uniqueNames.add('building-house');
+        uniqueNames.add('unit-mansion');
+        uniqueNames.add('unit-tower');
+      } else if (asset.name === 'building-cabin') {
+        uniqueNames.add('unit-tree');
+        uniqueNames.add('unit-tower');
+      }
 
       const owner: HexOwner =
         typeof tile.owner === 'string' && tile.owner.trim().length > 0
@@ -4827,13 +5236,19 @@ export class HexSceneController {
 
     const individualKeys = new Set(individualTiles.map(([k]) => k));
 
-    // Remove individual building meshes that were demolished or replaced by natural terrain
+    // Remove individual building meshes that were demolished, replaced, or swapped base model on tier 3 Town Hall
     for (const [key, entry] of this.placedMeshes.entries()) {
       const target = nextState.hexes[key];
+      const targetAssetName = target ? (HEX_ASSETS[target.structureIndex]?.name ?? '') : '';
+      const townhallBaseSwapped =
+        Boolean(target) &&
+        targetAssetName === 'building-townhall' &&
+        (getBuildingLevel(target) >= 3) !== (entry.level >= 3);
       if (
         !target ||
         !individualKeys.has(key) ||
-        target.structureIndex !== entry.structureIndex
+        target.structureIndex !== entry.structureIndex ||
+        townhallBaseSwapped
       ) {
         const hadConstruction = hasHexConstruction(
           { structureIndex: entry.structureIndex },
@@ -4898,7 +5313,8 @@ export class HexSceneController {
               assetName,
               nextLevel,
               nextUnder,
-              nextModules
+              nextModules,
+              nextOwner
             );
             if (nextUpgradeGroup) {
               entry.group.add(nextUpgradeGroup);
@@ -5016,7 +5432,12 @@ export class HexSceneController {
 
       const asset = HEX_ASSETS[tile.structureIndex];
       if (!asset) continue;
-      const template = this.modelCache.get(asset.name);
+      const level = getBuildingLevel(tile);
+      const effectiveModelName =
+        asset.name === 'building-townhall' && level >= 3 && this.modelCache.has('unit-mansion')
+          ? 'unit-mansion'
+          : asset.name;
+      const template = this.modelCache.get(effectiveModelName);
       if (!template) continue;
 
       const group = new THREE.Group();
@@ -5024,13 +5445,13 @@ export class HexSceneController {
       this.applyOwnerMaterials(clone, owner, isUnder);
       group.add(clone);
 
-      const level = getBuildingLevel(tile);
       const tileModules = this.getTileModulesList(tile);
       const upgradeGroup = this.buildUpgradeAttachmentGroup(
         asset.name,
         level,
         isUnder,
-        tileModules
+        tileModules,
+        owner
       );
       if (upgradeGroup) {
         group.add(upgradeGroup);

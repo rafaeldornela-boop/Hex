@@ -225,6 +225,8 @@ const MODULE_CATEGORY_LABELS_PT: Record<BuildingModuleCategory, string> = {
   residential: 'Urbano',
   academic: 'Acadêmico',
   military: 'Militar',
+  frontier: 'Fronteira',
+  civic: 'Cívico',
 };
 
 function formatLiveBuildingYield(
