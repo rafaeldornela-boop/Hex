@@ -520,6 +520,59 @@ export function computeBuildingLocationEfficiency(
       }
       break;
     }
+    case 'building-house': {
+      if (hasCompleteNeighborAsset(['building-village', 'building-market', 'building-farm'])) {
+        factor += 0.05;
+        notesPt.push('Bairro integrado (+5%)');
+      }
+      if (hasCompleteNeighborAsset(['building-smelter'])) {
+        factor -= 0.05;
+        notesPt.push('Vizinhança industrial (-5%)');
+      }
+      break;
+    }
+    case 'building-village': {
+      if (hasCompleteNeighborAsset(['building-market'])) {
+        factor += 0.1;
+        notesPt.push('Comércio comunitário (+10%)');
+      }
+      if (
+        hasCompleteNeighborAsset([
+          'building-farm',
+          'building-mill',
+          'building-watermill',
+        ])
+      ) {
+        factor += 0.05;
+        notesPt.push('Abastecimento agrário (+5%)');
+      }
+      if (hasCompleteNeighborAsset(['building-smelter'])) {
+        factor -= 0.1;
+        notesPt.push('Poluição industrial (-10%)');
+      }
+      break;
+    }
+    case 'unit-mansion': {
+      if (
+        hasCompleteNeighborAsset([
+          'building-castle',
+          'building-townhall',
+          'building-wizard-tower',
+        ])
+      ) {
+        factor += 0.1;
+        notesPt.push('Distrito nobre (+10%)');
+      }
+      if (hasCompleteNeighborAsset(['building-market', 'building-village'])) {
+        factor += 0.05;
+        notesPt.push('Patronato urbano (+5%)');
+      }
+      if (hasCompleteNeighborAsset(['building-smelter', 'building-mine'])) {
+        factor -= 0.1;
+        notesPt.push('Ruído industrial (-10%)');
+      }
+      break;
+    }
     default:
       break;
   }
@@ -926,9 +979,7 @@ export function computeTurnEconomyBreakdown(params: {
     storageBonus += stats.storageBonus + modEff.storageGeneralBonus;
     moduleFoodStorageBonus += modEff.storageFoodBonus;
     buildingMaint += Math.max(0, stats.maintenanceGold + modEff.maintenanceDelta);
-    if (stats.housingCapacity > 0 && level >= 2) {
-      urbanQualityScore += level - 1;
-    }
+    urbanQualityScore += stats.urbanQualityBonus;
     urbanQualityScore += modEff.urbanQualityBonus;
 
     const loc = computeBuildingLocationEfficiency(
@@ -1236,7 +1287,7 @@ export function computeTurnEconomyBreakdown(params: {
       );
     }
 
-    if (item.stats.production.food > 0) {
+    if (item.stats.production.food > 0 || item.modEff.flatFood > 0) {
       const waterMitigation =
         weather.id === 'drought_weather' && item.hasWaterNeighbor ? 0.35 : 0;
       const techMitigation = unlockedTechs.includes('agriculture') ? 0.1 : 0;
@@ -1337,6 +1388,9 @@ export function computeTurnEconomyBreakdown(params: {
         preStarveFoodProd += item.stats.production.food * climateFactor * rawScale * fishingRatio;
       } else {
         preStarveFoodProd += item.stats.production.food * climateFactor * rawScale;
+      }
+      if (item.modEff.flatFood > 0 && workerRatio > 0) {
+        preStarveFoodProd += item.modEff.flatFood * workerRatio * damageMult * effectFactor;
       }
     }
   }
@@ -1639,7 +1693,10 @@ export function computeTurnEconomyBreakdown(params: {
                 chainNetMult *
                 terrainMult *
                 cabinHuntingFactor
-            ),
+            ) +
+            (workerRatio > 0
+              ? Math.round(item.modEff.flatFood * starvationFactor * damageMult * effectFactor)
+              : 0),
       ore: Math.round(
         mineBase.ore *
           (1 + item.modEff.prodPct.ore) *
@@ -1871,27 +1928,49 @@ export function computeTurnEconomyBreakdown(params: {
     }
 
     if (item.assetName === 'building-village') {
+      const modDemand =
+        (item.installedModules.includes('village_market_stall') ? 0.35 : 0) +
+        (item.installedModules.includes('res_plaza') ? 0.15 : 0);
       housingDemandByKey[item.key] = {
         assetName: item.assetName,
         q: item.tile.q,
         r: item.tile.r,
-        weight: DEFAULT_ADJACENCY_CONFIG.commerce.villageDemandWeight * (1 + (item.level - 1) * 0.3),
+        weight:
+          DEFAULT_ADJACENCY_CONFIG.commerce.villageDemandWeight *
+            (1 + (item.level - 1) * 0.35) +
+          modDemand,
+      };
+    } else if (item.assetName === 'unit-mansion') {
+      const modDemand =
+        (item.installedModules.includes('mansion_banquet_hall') ? 0.35 : 0) +
+        (item.installedModules.includes('mansion_garden') ? 0.15 : 0);
+      housingDemandByKey[item.key] = {
+        assetName: item.assetName,
+        q: item.tile.q,
+        r: item.tile.r,
+        weight: 0.75 + (item.level - 1) * 0.35 + modDemand,
       };
     } else if (
       item.assetName === 'building-castle' ||
-      item.assetName === 'building-townhall' ||
-      item.assetName === 'unit-mansion'
+      item.assetName === 'building-townhall'
     ) {
       housingDemandByKey[item.key] = {
         assetName: item.assetName,
         q: item.tile.q,
         r: item.tile.r,
-        weight: 0.75,
+        weight: 0.75 + (item.level - 1) * 0.2,
       };
-    } else if (
-      item.assetName === 'building-house' ||
-      item.assetName === 'building-cabin'
-    ) {
+    } else if (item.assetName === 'building-house') {
+      housingDemandByKey[item.key] = {
+        assetName: item.assetName,
+        q: item.tile.q,
+        r: item.tile.r,
+        weight:
+          DEFAULT_ADJACENCY_CONFIG.commerce.housingDemandWeight *
+            (1 + (item.level - 1) * 0.25) +
+          (item.installedModules.includes('house_workshop') ? 0.15 : 0),
+      };
+    } else if (item.assetName === 'building-cabin') {
       housingDemandByKey[item.key] = {
         assetName: item.assetName,
         q: item.tile.q,
@@ -2264,13 +2343,27 @@ export function computeTurnEconomyBreakdown(params: {
           break;
         }
       }
+    } else if (item.assetName === 'building-house') {
+      const totalHousing = item.stats.housingCapacity + item.modEff.housingBonus;
+      const totalStorage = item.stats.storageBonus + item.modEff.storageGeneralBonus;
+      const totalFoodStorage = item.modEff.storageFoodBonus;
+      resourceOriginPt = 'Residência individual · Base populacional local';
+      capacitySummaryPt = `+${totalHousing} Moradia · +${totalStorage} Armazém${
+        totalFoodStorage > 0 ? ` (+${totalFoodStorage} Alim)` : ''
+      } · Nv.${item.level}`;
     } else if (item.assetName === 'building-village') {
       const vRep = adjacencyPools.villagesByKey[item.key];
+      const totalHousing = item.stats.housingCapacity + item.modEff.housingBonus;
+      const villageCap =
+        2 +
+        (item.level >= 2 ? 1 : 0) +
+        (item.level >= 3 ? 2 : 0) +
+        (item.installedModules.includes('village_market_stall') ? 1 : 0);
       if (vRep) {
         const huntAlloc = Math.round((vRep.hunting?.allocated ?? 0) * 10) / 10;
         const fishAlloc = Math.round((vRep.fishing?.allocated ?? 0) * 10) / 10;
         const pastAlloc = Math.round((vRep.pasture?.allocated ?? 0) * 10) / 10;
-        capacitySummaryPt = `Oferta trab.: ${Math.round(vRep.workerSupply * 10) / 10} (aloc. ${Math.round(vRep.workersSuppliedTotal * 10) / 10})`;
+        capacitySummaryPt = `+${totalHousing} Moradia · +${villageCap} Cap. Território · Oferta trab.: ${Math.round(vRep.workerSupply * 10) / 10} (aloc. ${Math.round(vRep.workersSuppliedTotal * 10) / 10})`;
         resourceOriginPt = `Pools: Caça ${huntAlloc} · Pesca ${fishAlloc} · Pasto ${pastAlloc}`;
         if (vRep.pollutionPenaltyPct > 0) {
           penaltySummaryPt.push(`Poluição da Fundição (-${vRep.pollutionPenaltyPct}% trab.)`);
@@ -2280,7 +2373,26 @@ export function computeTurnEconomyBreakdown(params: {
             positiveSet.add(consumerKey);
           }
         }
+      } else {
+        capacitySummaryPt = `+${totalHousing} Moradia · +${villageCap} Cap. Território · Nv.${item.level}`;
+        resourceOriginPt = 'Núcleo comunitário · Mão de obra e demanda';
       }
+    } else if (item.assetName === 'unit-mansion') {
+      const totalHousing = item.stats.housingCapacity + item.modEff.housingBonus;
+      const mansionCap =
+        2 +
+        (item.level >= 2 ? 1 : 0) +
+        (item.level >= 3 ? 2 : 0) +
+        (item.installedModules.includes('mansion_seigneurial_office') ? 2 : 0);
+      const mansionInf =
+        (item.level >= 3 ? 5 : item.level >= 2 ? 2.5 : 0) +
+        (item.installedModules.includes('mansion_garden') ? 1.5 : 0) +
+        (item.installedModules.includes('mansion_banquet_hall') ? 2 : 0) +
+        (item.installedModules.includes('mansion_seigneurial_office') ? 2.5 : 0);
+      resourceOriginPt = 'Solar nobre · Prestígio, renda e influência';
+      capacitySummaryPt = `+${totalHousing} Moradia · +${mansionCap} Cap. Território${
+        mansionInf > 0 ? ` · +${mansionInf} Influência` : ''
+      } · Nv.${item.level}`;
     } else if (item.assetName === 'building-cabin') {
       const hAlloc = adjacencyPools.hunting.consumersByKey[item.key];
       const huntAlloc = Math.round((hAlloc?.allocated ?? 0) * 10) / 10;

@@ -39,6 +39,12 @@ export interface BuildingUpgradeTier {
   maintenanceDelta: number;
   /** 0..0.60 reduction of winter/drought/frost penalties for this structure */
   seasonalResilience: number;
+  /** Additional urban quality score granted by this structural tier */
+  urbanQualityBonus?: number;
+  /** Additional territorial influence power projected by this structural tier */
+  influenceBonus?: number;
+  /** Additional territorial capacity slots granted by this structural tier */
+  adminCapacityBonus?: number;
   /** Optional model upgrade hint if a compatible asset exists in repo */
   visualHint: 'plinth' | 'wing' | 'spire' | 'fortified' | 'lanterns';
 }
@@ -318,7 +324,7 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
       2: {
         level: 2,
         titlePt: 'Casa II — Casa de Alvenaria',
-        descriptionPt: '+4 População, +15 Armazém, reduz impacto do inverno.',
+        descriptionPt: '+4 População, +15 Armazém, +1 Qual. Urbana e reduz impacto do inverno.',
         upgradeCost: makeCost({ gold: 120, wood: 18, stone: 14 }),
         upgradeTimeTurns: 2,
         requiredTech: 'construction',
@@ -332,15 +338,18 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         defenseBonus: 1,
         extraWorkers: 0,
         maintenanceDelta: 1,
-        seasonalResilience: 0.2,
+        seasonalResilience: 0.25,
+        urbanQualityBonus: 1,
+        influenceBonus: 0.5,
+        adminCapacityBonus: 0,
         visualHint: 'plinth',
       },
       3: {
         level: 3,
         titlePt: 'Casa III — Sobrado Urbano',
-        descriptionPt: '+8 População total extra, +30 Armazém e iluminação noturna.',
-        upgradeCost: makeCost({ gold: 210, wood: 24, stone: 24, metal: 3 }),
-        upgradeTimeTurns: 2,
+        descriptionPt: '+8 População total extra, +35 Armazém, +3 Qual. Urbana e iluminação urbana.',
+        upgradeCost: makeCost({ gold: 215, wood: 24, stone: 24, metal: 3 }),
+        upgradeTimeTurns: 3,
         requiredTech: 'engineering',
         minPopulation: 24,
         minCityLevel: 2,
@@ -348,11 +357,14 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         requiresWaterNeighbor: false,
         productionMultiplier: 1.0,
         housingBonus: 8,
-        storageBonus: 30,
+        storageBonus: 35,
         defenseBonus: 2,
         extraWorkers: 0,
         maintenanceDelta: 2,
-        seasonalResilience: 0.35,
+        seasonalResilience: 0.4,
+        urbanQualityBonus: 3,
+        influenceBonus: 1.0,
+        adminCapacityBonus: 0,
         visualHint: 'lanterns',
       },
     },
@@ -364,42 +376,48 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
     tiers: {
       2: {
         level: 2,
-        titlePt: 'Vila II — Vila Murada',
-        descriptionPt: '+6 População, +45 Armazém, +50% Ouro e +2 Defesa.',
-        upgradeCost: makeCost({ gold: 220, wood: 26, stone: 24, metal: 2 }),
-        upgradeTimeTurns: 2,
+        titlePt: 'Vila II — Vila Estruturada',
+        descriptionPt: '+6 População, +50 Armazém, +60% Ouro, +1 Cap. Território e núcleo comercial local.',
+        upgradeCost: makeCost({ gold: 225, wood: 26, stone: 24, metal: 2 }),
+        upgradeTimeTurns: 3,
         requiredTech: 'construction',
         minPopulation: 22,
         minCityLevel: 1,
         requiresRoad: true,
         requiresWaterNeighbor: false,
-        productionMultiplier: 1.5,
+        productionMultiplier: 1.6,
         housingBonus: 6,
-        storageBonus: 45,
+        storageBonus: 50,
         defenseBonus: 2,
         extraWorkers: 0,
         maintenanceDelta: 2,
-        seasonalResilience: 0.25,
+        seasonalResilience: 0.3,
+        urbanQualityBonus: 2,
+        influenceBonus: 1.5,
+        adminCapacityBonus: 1,
         visualHint: 'fortified',
       },
       3: {
         level: 3,
-        titlePt: 'Vila III — Distrito Central',
-        descriptionPt: '+12 População, +95 Armazém, +110% Ouro e +4 Defesa.',
-        upgradeCost: makeCost({ gold: 340, wood: 35, stone: 40, metal: 5 }),
+        titlePt: 'Vila III — Vila Próspera',
+        descriptionPt: '+12 População, +100 Armazém, +125% Ouro, +2 Cap. Território e +4 Qual. Urbana.',
+        upgradeCost: makeCost({ gold: 350, wood: 35, stone: 42, metal: 5 }),
         upgradeTimeTurns: 4,
         requiredTech: 'engineering',
         minPopulation: 32,
         minCityLevel: 2,
         requiresRoad: true,
         requiresWaterNeighbor: false,
-        productionMultiplier: 2.1,
+        productionMultiplier: 2.25,
         housingBonus: 12,
-        storageBonus: 95,
+        storageBonus: 100,
         defenseBonus: 4,
         extraWorkers: 0,
         maintenanceDelta: 4,
-        seasonalResilience: 0.4,
+        seasonalResilience: 0.45,
+        urbanQualityBonus: 4,
+        influenceBonus: 3.0,
+        adminCapacityBonus: 2,
         visualHint: 'lanterns',
       },
     },
@@ -454,16 +472,16 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
 
   'unit-mansion': {
     assetName: 'unit-mansion',
-    maxLevel: 2,
+    maxLevel: 3,
     tiers: {
       2: {
         level: 2,
         titlePt: 'Mansão II — Solar Real',
-        descriptionPt: '+6 População, +65% Ouro, +40 Armazém e jardins iluminados.',
+        descriptionPt: '+6 População, +65% Ouro, +40 Armazém, +3 Qual. Urbana e jardins iluminados.',
         upgradeCost: makeCost({ gold: 290, wood: 30, stone: 30, metal: 5 }),
-        upgradeTimeTurns: 2,
+        upgradeTimeTurns: 3,
         requiredTech: 'engineering',
-        minPopulation: 28,
+        minPopulation: 26,
         minCityLevel: 2,
         requiresRoad: true,
         requiresWaterNeighbor: false,
@@ -474,7 +492,33 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         extraWorkers: 0,
         maintenanceDelta: 3,
         seasonalResilience: 0.3,
-        visualHint: 'lanterns',
+        urbanQualityBonus: 3,
+        influenceBonus: 2.5,
+        adminCapacityBonus: 1,
+        visualHint: 'wing',
+      },
+      3: {
+        level: 3,
+        titlePt: 'Mansão III — Palacete Senhorial',
+        descriptionPt: '+12 População, +125% Ouro, +80 Armazém, +6 Qual. Urbana e alta influência territorial.',
+        upgradeCost: makeCost({ gold: 460, wood: 38, stone: 48, ore: 8, metal: 8 }),
+        upgradeTimeTurns: 4,
+        requiredTech: 'engineering',
+        minPopulation: 36,
+        minCityLevel: 3,
+        requiresRoad: true,
+        requiresWaterNeighbor: false,
+        productionMultiplier: 2.25,
+        housingBonus: 12,
+        storageBonus: 80,
+        defenseBonus: 5,
+        extraWorkers: 0,
+        maintenanceDelta: 5,
+        seasonalResilience: 0.45,
+        urbanQualityBonus: 6,
+        influenceBonus: 5.0,
+        adminCapacityBonus: 2,
+        visualHint: 'spire',
       },
     },
   },
@@ -1103,6 +1147,9 @@ export interface EffectiveBuildingStats {
   workersRequired: number;
   maintenanceGold: number;
   seasonalResilience: number;
+  urbanQualityBonus: number;
+  influenceBonus: number;
+  adminCapacityBonus: number;
 }
 
 export function getEffectiveBuildingStats(
@@ -1125,6 +1172,31 @@ export function getEffectiveBuildingStats(
     science: Math.round(baseDef.production.science * mult),
   };
 
+  const housingCapacity = baseDef.housingCapacity + (tier?.housingBonus ?? 0);
+  const urbanQualityBonus =
+    tier?.urbanQualityBonus ??
+    (tier && baseDef.housingCapacity > 0 ? Math.max(0, level - 1) : 0);
+  const influenceBonus =
+    tier?.influenceBonus ??
+    (assetName === 'building-townhall'
+      ? level >= 3
+        ? 5
+        : level >= 2
+          ? 2.5
+          : 0
+      : assetName === 'building-cabin' && level >= 3
+        ? 1
+        : 0);
+  const adminCapacityBonus =
+    tier?.adminCapacityBonus ??
+    (assetName === 'building-townhall'
+      ? level >= 3
+        ? 4
+        : level >= 2
+          ? 2
+          : 0
+      : 0);
+
   return {
     assetName,
     level,
@@ -1132,12 +1204,15 @@ export function getEffectiveBuildingStats(
     labelPt: level > 1 ? `${baseDef.labelPt} ${toRomanLevel(level)}` : baseDef.labelPt,
     baseDef,
     production,
-    housingCapacity: baseDef.housingCapacity + (tier?.housingBonus ?? 0),
+    housingCapacity,
     storageBonus: baseDef.storageBonus + (tier?.storageBonus ?? 0),
     defenseBonus: baseDef.defenseBonus + (tier?.defenseBonus ?? 0),
     workersRequired: baseDef.workersRequired + (tier?.extraWorkers ?? 0),
     maintenanceGold: baseDef.maintenanceGold + (tier?.maintenanceDelta ?? 0),
     seasonalResilience: tier?.seasonalResilience ?? 0,
+    urbanQualityBonus,
+    influenceBonus,
+    adminCapacityBonus,
   };
 }
 
@@ -1273,6 +1348,9 @@ export function evaluateBuildingUpgrade(params: {
   const dHousing = nextStats.housingCapacity - currentStats.housingCapacity;
   const dStorage = nextStats.storageBonus - currentStats.storageBonus;
   const dDef = nextStats.defenseBonus - currentStats.defenseBonus;
+  const dUrban = nextStats.urbanQualityBonus - currentStats.urbanQualityBonus;
+  const dInf = nextStats.influenceBonus - currentStats.influenceBonus;
+  const dAdmin = nextStats.adminCapacityBonus - currentStats.adminCapacityBonus;
 
   if (dFood > 0) deltaSummaryPt.push(`+${dFood} Alim.`);
   if (dGold > 0) deltaSummaryPt.push(`+${dGold} Ouro`);
@@ -1282,6 +1360,9 @@ export function evaluateBuildingUpgrade(params: {
   if (dMetal > 0) deltaSummaryPt.push(`+${dMetal} Metal`);
   if (dSci > 0) deltaSummaryPt.push(`+${dSci} Ciênc.`);
   if (dHousing > 0) deltaSummaryPt.push(`+${dHousing} Pop.`);
+  if (dUrban > 0) deltaSummaryPt.push(`+${dUrban} Qual. Urbana`);
+  if (dAdmin > 0) deltaSummaryPt.push(`+${dAdmin} Cap. Território`);
+  if (dInf > 0) deltaSummaryPt.push(`+${dInf} Influência`);
   if (dStorage > 0) deltaSummaryPt.push(`+${dStorage} Arm.`);
   if (dDef > 0) deltaSummaryPt.push(`+${dDef} Def.`);
   if (nextTier.seasonalResilience > currentStats.seasonalResilience) {

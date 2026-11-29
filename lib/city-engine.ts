@@ -404,8 +404,8 @@ export function syncAndEvolveCities(params: {
       const tileHousing = stats.housingCapacity + modEff.housingBonus;
       if (tileHousing > 0) {
         housingNear += tileHousing;
-        if (lv >= 2) urbanQualityScore += lv - 1;
       }
+      urbanQualityScore += stats.urbanQualityBonus;
       urbanQualityScore += modEff.urbanQualityBonus;
       workersRequiredCity += stats.workersRequired;
 

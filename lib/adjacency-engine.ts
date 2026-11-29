@@ -2076,17 +2076,66 @@ export function computeBuildingChainAdjacency(params: {
       break;
     }
 
+    case 'building-house': {
+      for (const n of neighbors) {
+        if (
+          n.exists &&
+          n.isCompleteBuilding &&
+          (n.assetName === 'building-village' ||
+            n.assetName === 'building-market' ||
+            n.assetName === 'building-farm' ||
+            n.assetName === 'building-mill')
+        ) {
+          positiveSet.add(n.key);
+        }
+        if (n.exists && n.isCompleteBuilding && n.assetName === 'building-smelter') {
+          penaltySet.add(n.key);
+        }
+      }
+      break;
+    }
+
     case 'building-village': {
       for (const n of neighbors) {
         if (
           n.exists &&
           ((n.terrainType === 'forest' && !n.isForestDepleted) ||
             n.terrainType === 'water' ||
-            (n.terrainType === 'plains' && !n.hasConstruction))
+            (n.terrainType === 'plains' && !n.hasConstruction) ||
+            (n.isCompleteBuilding &&
+              (n.assetName === 'building-market' ||
+                n.assetName === 'building-farm' ||
+                n.assetName === 'building-mill' ||
+                n.assetName === 'building-house' ||
+                n.assetName === 'unit-mansion')))
         ) {
           positiveSet.add(n.key);
         }
         if (n.exists && n.isCompleteBuilding && n.assetName === 'building-smelter') {
+          penaltySet.add(n.key);
+        }
+      }
+      break;
+    }
+
+    case 'unit-mansion': {
+      for (const n of neighbors) {
+        if (
+          n.exists &&
+          n.isCompleteBuilding &&
+          (n.assetName === 'building-castle' ||
+            n.assetName === 'building-townhall' ||
+            n.assetName === 'building-wizard-tower' ||
+            n.assetName === 'building-market' ||
+            n.assetName === 'building-village')
+        ) {
+          positiveSet.add(n.key);
+        }
+        if (
+          n.exists &&
+          n.isCompleteBuilding &&
+          (n.assetName === 'building-smelter' || n.assetName === 'building-mine')
+        ) {
           penaltySet.add(n.key);
         }
       }

@@ -1398,7 +1398,7 @@ const GameHud = memo(function GameHud({
                             selectedUpgradeEvaluation.nextTier && (
                               <p className="text-[10px] font-semibold text-[#5c5140]">
                                 Próx. Nv. {toRomanLevel(selectedUpgradeEvaluation.nextTier.level)}:{' '}
-                                {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 3).join(' · ')}
+                                {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 4).join(' · ')}
                                 {!selectedUpgradeEvaluation.canUpgrade &&
                                   selectedUpgradeEvaluation.reasonPt && (
                                     <span className="text-rose-700 font-bold">
@@ -2183,7 +2183,7 @@ const GameHud = memo(function GameHud({
                     selectedUpgradeEvaluation.nextTier && (
                       <p className="text-[11px] font-semibold text-[#5c5140] mt-0.5">
                         Evolução Nv. {toRomanLevel(selectedUpgradeEvaluation.nextTier.level)}:{' '}
-                        {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 4).join(' · ')}
+                        {selectedUpgradeEvaluation.deltaSummaryPt.slice(0, 5).join(' · ')}
                         {!selectedUpgradeEvaluation.canUpgrade &&
                           selectedUpgradeEvaluation.reasonPt && (
                             <span className="text-rose-700 font-bold">

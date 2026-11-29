@@ -269,6 +269,12 @@ export function computeTerritorialCapacity(params: {
     if (assetName === 'building-townhall') {
       if (tileLevel >= 2) infrastructureBonus += 2;
       if (tileLevel >= 3) infrastructureBonus += 2;
+    } else if (assetName === 'building-village') {
+      if (tileLevel >= 2) infrastructureBonus += 1;
+      if (tileLevel >= 3) infrastructureBonus += 2;
+    } else if (assetName === 'unit-mansion') {
+      if (tileLevel >= 2) infrastructureBonus += 1;
+      if (tileLevel >= 3) infrastructureBonus += 2;
     }
 
     const tileModules = Array.isArray(tile.modules)
@@ -278,6 +284,8 @@ export function computeTerritorialCapacity(params: {
         : [];
     if (tileModules.includes('townhall_council_house')) infrastructureBonus += 2;
     if (tileModules.includes('townhall_works_office')) infrastructureBonus += 1;
+    if (tileModules.includes('village_market_stall')) infrastructureBonus += 1;
+    if (tileModules.includes('mansion_seigneurial_office')) infrastructureBonus += 2;
 
     if (ANCHOR_BUILDING_ASSETS.has(assetName) && !anchorSeen.has(key)) {
       anchorSeen.add(key);
@@ -526,12 +534,24 @@ export function computeHexInfluence(params: {
       if (assetName === 'building-townhall') {
         if (tileLevel >= 2) extraPower += 2.5;
         if (tileLevel >= 3) extraPower += 2.5;
+      } else if (assetName === 'building-house') {
+        if (tileLevel >= 2) extraPower += 0.5;
+        if (tileLevel >= 3) extraPower += 1.0;
+      } else if (assetName === 'building-village') {
+        if (tileLevel >= 2) extraPower += 1.5;
+        if (tileLevel >= 3) extraPower += 3.0;
+      } else if (assetName === 'unit-mansion') {
+        if (tileLevel >= 2) extraPower += 2.5;
+        if (tileLevel >= 3) extraPower += 5.0;
       } else if (assetName === 'building-cabin' && tileLevel >= 3) {
         extraPower += 1.0;
       }
       if (tileModules.includes('townhall_council_house')) extraPower += 2.0;
       if (tileModules.includes('townhall_admin_garrison')) extraPower += 1.5;
       if (tileModules.includes('cabin_tracking_post')) extraPower += 1.5;
+      if (tileModules.includes('mansion_garden')) extraPower += 1.5;
+      if (tileModules.includes('mansion_banquet_hall')) extraPower += 2.0;
+      if (tileModules.includes('mansion_seigneurial_office')) extraPower += 2.5;
 
       rawScore += Math.max(0, profile.power + extraPower - d * profile.decay);
     } else if (d === 1) {

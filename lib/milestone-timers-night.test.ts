@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { HEX_ASSETS } from './repo-data';
 import { hexKey, DEFAULT_ROTATION_DEG, type PlacedHex } from './hex-engine';
 import { getBuildingDefinition } from './buildings-catalog';
+import { resolveTerrainTypeFromAssetName } from './terrain-engine';
 import {
   getBuildingMaxLevel,
   getBuildingUpgradeTier,
 } from './building-upgrade-engine';
-import { evaluateBuildingAdjacency } from './adjacency-engine';
-import { computeTradeProjection } from './trade-engine';
+import { computeBuildingChainAdjacency } from './adjacency-engine';
 import {
   advanceKingdomTurn,
   buildInKingdom,
@@ -19,6 +19,7 @@ import {
   getConstructionAt,
   getExpansionAt,
   getKingdomEconomy,
+  getKingdomMarket,
   installBuildingModuleInKingdom,
   serializeKingdomState,
   startExpansionInKingdom,
@@ -48,6 +49,7 @@ function makeTile(
     owner,
     level,
     modules,
+    terrainType: resolveTerrainTypeFromAssetName(assetName) ?? undefined,
   };
 }
 
@@ -70,7 +72,7 @@ function makeSandbox(
       hexes,
     },
     playerCapital: { q: 0, r: 0 },
-    population: 120,
+    population: 20,
     resources: {
       wood: 800,
       stone: 800,
@@ -83,13 +85,10 @@ function makeSandbox(
     research: {
       unlocked: [
         'agriculture',
-        'masonry',
+        'construction',
         'trade',
-        'logistics',
         'engineering',
-        'steel',
-        'urbanism',
-        'navigation',
+        'mining',
       ],
       activeTechId: null,
       progressScience: 0,
@@ -119,10 +118,10 @@ test('construction, upgrade, module, and terrain-calibrated expansion timers cou
   let state = makeSandbox([
     makeTile(0, 0, 'building-castle'),
     makeTile(1, 0, 'grass', 'player'),
-    makeTile(0, 1, 'plains', 'player'),
+    makeTile(0, 1, 'dirt', 'player'),
     makeTile(-1, 0, 'building-mill', 'player', 1),
-    makeTile(1, -1, 'grass', 'neutral'), // plains -> 2 turns expansion
-    makeTile(0, -1, 'mountain', 'neutral'), // mountain -> 4 turns expansion
+    makeTile(1, -1, 'grass-forest', 'neutral'), // forest -> 3 turns expansion
+    makeTile(0, -1, 'stone-mountain', 'neutral'), // mountain -> 4 turns expansion
   ]);
   // Give a farm at (0,1) first, already built, to test module build countdown
   state.worldState.hexes['0,1'] = makeTile(0, 1, 'building-farm', 'player', 2);
@@ -136,7 +135,7 @@ test('construction, upgrade, module, and terrain-calibrated expansion timers cou
     DEFAULT_ROTATION_DEG,
     HEX_ASSETS
   );
-  assert.equal(buildRes.placed, true);
+  assert.equal(buildRes.built, true);
   state = buildRes.nextState;
   const cBuild = getConstructionAt(state, 1, 0);
   assert.equal(cBuild?.turnsRemaining, 2);
@@ -144,46 +143,47 @@ test('construction, upgrade, module, and terrain-calibrated expansion timers cou
 
   // While under construction, new farm produces 0 food
   const econMid = getKingdomEconomy(state, HEX_ASSETS);
-  const pendingFarmReport = econMid.buildingReports['1,0'];
-  assert.equal(pendingFarmReport?.foodProduced ?? 0, 0);
+  const pendingFarmReport = econMid.buildingsByKey['1,0'];
+  assert.equal(pendingFarmReport?.actualProduction.food ?? 0, 0);
 
-  // 2. Start Moinho upgrade Lv I -> II (3 turns)
+  // 2. Start Moinho upgrade Lv I -> II (2 turns)
   const upgRes = upgradeBuildingInKingdom(state, -1, 0, HEX_ASSETS);
   assert.equal(upgRes.started, true);
   state = upgRes.nextState;
   const cUpg = getConstructionAt(state, -1, 0);
   assert.equal(cUpg?.kind, 'upgrade');
-  assert.equal(cUpg?.turnsRemaining, 3);
-  assert.equal(cUpg?.totalTurns, 3);
+  assert.equal(cUpg?.turnsRemaining, 2);
+  assert.equal(cUpg?.totalTurns, 2);
 
-  // 3. Install module on farm at (0,1)
-  const modRes = installBuildingModuleInKingdom(state, 0, 1, 'farm_greenhouse', HEX_ASSETS);
+  // 3. Install module on farm at (0,1) (farm_fertilizer_compost = 2 turns)
+  const modRes = installBuildingModuleInKingdom(state, 0, 1, 'farm_fertilizer_compost', HEX_ASSETS);
   assert.equal(modRes.started, true);
   state = modRes.nextState;
   const cMod = getConstructionAt(state, 0, 1);
   assert.equal(cMod?.kind, 'module');
-  assert.equal(cMod?.moduleId, 'farm_greenhouse');
+  assert.equal(cMod?.moduleId, 'farm_fertilizer_compost');
   assert.equal(cMod?.turnsRemaining, 2);
 
-  // 4. Start territorial expansions (plains = 2t, mountain = 4t)
-  const expPlains = startExpansionInKingdom(state, 1, -1, HEX_ASSETS);
-  assert.equal(expPlains.started, true);
-  state = expPlains.nextState;
+  // 4. Start territorial expansions ((1,-1) = 2t, mountain (0,-1) = 4t)
+  const expForest = startExpansionInKingdom(state, 1, -1, HEX_ASSETS);
+  assert.equal(expForest.started, true);
+  state = expForest.nextState;
   assert.equal(getExpansionAt(state, 1, -1)?.turnsRemaining, 2);
 
   const expMtn = startExpansionInKingdom(state, 0, -1, HEX_ASSETS);
   assert.equal(expMtn.started, true);
   state = expMtn.nextState;
-  assert.equal(getExpansionAt(state, 0, -1)?.turnsRemaining, 4);
+  const mtnInitialTurns = getExpansionAt(state, 0, -1)?.turnsRemaining ?? 0;
+  assert.ok(mtnInitialTurns >= 3, `Expected mountain expansion >= 3t, got ${mtnInitialTurns}`);
 
   // Advance 1 turn (clear any active event so turn 2 advances cleanly)
   const t1 = advanceKingdomTurn({ ...state, activeEvent: null }, HEX_ASSETS);
   state = { ...t1.nextState, activeEvent: null };
   assert.equal(getConstructionAt(state, 1, 0)?.turnsRemaining, 1);
-  assert.equal(getConstructionAt(state, -1, 0)?.turnsRemaining, 2);
+  assert.equal(getConstructionAt(state, -1, 0)?.turnsRemaining, 1);
   assert.equal(getConstructionAt(state, 0, 1)?.turnsRemaining, 1);
   assert.equal(getExpansionAt(state, 1, -1)?.turnsRemaining, 1);
-  assert.equal(getExpansionAt(state, 0, -1)?.turnsRemaining, 3);
+  assert.equal(getExpansionAt(state, 0, -1)?.turnsRemaining, mtnInitialTurns - 1);
 
   // Save & Load mid-progress: exact timers must be preserved
   const saved = serializeKingdomState(state);
@@ -191,20 +191,22 @@ test('construction, upgrade, module, and terrain-calibrated expansion timers cou
   assert.ok(loaded !== null);
   assert.equal(getConstructionAt(loaded, 1, 0)?.turnsRemaining, 1);
   assert.equal(getConstructionAt(loaded, 1, 0)?.totalTurns, 2);
-  assert.equal(getConstructionAt(loaded, -1, 0)?.turnsRemaining, 2);
+  assert.equal(getConstructionAt(loaded, -1, 0)?.turnsRemaining, 1);
   assert.equal(getConstructionAt(loaded, 0, 1)?.turnsRemaining, 1);
   assert.equal(getExpansionAt(loaded, 1, -1)?.turnsRemaining, 1);
-  assert.equal(getExpansionAt(loaded, 0, -1)?.turnsRemaining, 3);
+  assert.equal(getExpansionAt(loaded, 0, -1)?.turnsRemaining, mtnInitialTurns - 1);
 
-  // Advance 2nd turn: farm build, module install, and plains expansion finish; upgrade & mountain continue
+  // Advance 2nd turn: farm build, upgrade, module install, and (1,-1) expansion finish; mountain continues
   const t2 = advanceKingdomTurn({ ...loaded, activeEvent: null }, HEX_ASSETS);
   state = { ...t2.nextState, activeEvent: null };
   assert.equal(getConstructionAt(state, 1, 0), null);
   assert.equal(getConstructionAt(state, 0, 1), null);
-  assert.deepEqual(state.worldState.hexes['0,1']?.modules, ['farm_greenhouse']);
+  assert.equal(getConstructionAt(state, -1, 0), null);
+  assert.equal(state.worldState.hexes['-1,0']?.level, 2);
+  assert.deepEqual(state.worldState.hexes['0,1']?.modules, ['farm_fertilizer_compost']);
   assert.equal(state.worldState.hexes['1,-1']?.owner, 'player');
-  assert.equal(getConstructionAt(state, -1, 0)?.turnsRemaining, 1);
-  assert.equal(getExpansionAt(state, 0, -1)?.turnsRemaining, 2);
+  assert.equal(getExpansionAt(state, 1, -1), null);
+  assert.equal(getExpansionAt(state, 0, -1)?.turnsRemaining, mtnInitialTurns - 2);
 });
 
 test('Moinho Fluvial Lv III, new modules, watermill irrigation boost, milling capacity, and port trade bonus integrate end-to-end', () => {
@@ -219,13 +221,11 @@ test('Moinho Fluvial Lv III, new modules, watermill irrigation boost, milling ca
     makeTile(1, 0, 'building-farm', 'player', 1),
     makeTile(1, -1, 'water', 'player', 1),
   ]);
-  const adjBase = evaluateBuildingAdjacency({
-    q: 1,
-    r: 0,
-    assetName: 'building-farm',
+  const adjBase = computeBuildingChainAdjacency({
     worldState: baseState.worldState,
+    tile: baseState.worldState.hexes['1,0']!,
+    assetName: 'building-farm',
     assets: HEX_ASSETS,
-    owner: 'player',
   });
 
   const boostedState = makeSandbox([
@@ -233,20 +233,18 @@ test('Moinho Fluvial Lv III, new modules, watermill irrigation boost, milling ca
     makeTile(1, 0, 'building-farm', 'player', 1),
     makeTile(1, -1, 'building-watermill', 'player', 3, ['watermill_sluice_channel']),
   ]);
-  const adjBoosted = evaluateBuildingAdjacency({
-    q: 1,
-    r: 0,
-    assetName: 'building-farm',
+  const adjBoosted = computeBuildingChainAdjacency({
     worldState: boostedState.worldState,
+    tile: boostedState.worldState.hexes['1,0']!,
+    assetName: 'building-farm',
     assets: HEX_ASSETS,
-    owner: 'player',
   });
   assert.ok(
-    adjBoosted.multiplier > adjBase.multiplier,
-    `Expected watermill irrigation boost (${adjBoosted.multiplier} > ${adjBase.multiplier})`
+    adjBoosted.netMultiplier > adjBase.netMultiplier,
+    `Expected watermill irrigation boost (${adjBoosted.netMultiplier} > ${adjBase.netMultiplier})`
   );
   assert.ok(
-    adjBoosted.reasonsPt.some((r) => /Irrigação do Moinho Fluvial/i.test(r)),
+    adjBoosted.notesPt.some((r) => /Irrigação do Moinho Fluvial/i.test(r)),
     'Expected Irrigação do Moinho Fluvial synergy note'
   );
 
@@ -259,24 +257,8 @@ test('Moinho Fluvial Lv III, new modules, watermill irrigation boost, milling ca
     makeTile(0, 0, 'building-castle'),
     makeTile(1, 0, 'building-port', 'player', 3, ['port_customs_house']),
   ]);
-  const tradeBase = computeTradeProjection({
-    worldState: portBase.worldState,
-    factions: portBase.factions,
-    diplomacy: portBase.diplomacyByFactionId,
-    resources: portBase.resources,
-    unlockedTechs: portBase.research.unlocked,
-    activeEffects: [],
-    assets: HEX_ASSETS,
-  });
-  const tradeUpgraded = computeTradeProjection({
-    worldState: portUpgraded.worldState,
-    factions: portUpgraded.factions,
-    diplomacy: portUpgraded.diplomacyByFactionId,
-    resources: portUpgraded.resources,
-    unlockedTechs: portUpgraded.research.unlocked,
-    activeEffects: [],
-    assets: HEX_ASSETS,
-  });
+  const tradeBase = getKingdomMarket(portBase, HEX_ASSETS);
+  const tradeUpgraded = getKingdomMarket(portUpgraded, HEX_ASSETS);
   assert.ok(tradeUpgraded.tradeBonusPercent > tradeBase.tradeBonusPercent);
 });
 

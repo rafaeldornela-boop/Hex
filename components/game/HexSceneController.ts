@@ -3096,7 +3096,10 @@ export class HexSceneController {
       assetName === 'building-farm' ||
       assetName === 'building-mill' ||
       assetName === 'building-watermill' ||
-      assetName === 'building-port';
+      assetName === 'building-port' ||
+      assetName === 'building-house' ||
+      assetName === 'building-village' ||
+      assetName === 'unit-mansion';
     if (level <= 1 && !hasLanternBaseline && !hasCustomTierEvolution && modules.length === 0) {
       return null;
     }
@@ -3770,6 +3773,380 @@ export class HexSceneController {
         const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
         crest.position.set(0, yBase + 0.28, 0.18);
         group.add(lhBody, lhLens, lhCap, crest);
+      }
+
+      return group;
+    }
+
+    // ==================== CASA: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-house') {
+      // Nv. I+: alpendre de madeira e jardineira doméstica
+      const stoopGeo = this.getSharedUpgradeGeo(
+        'house-stoop',
+        () => new THREE.BoxGeometry(0.11, 0.022, 0.065)
+      );
+      const boxPlanterGeo = this.getSharedUpgradeGeo(
+        'house-planter',
+        () => new THREE.BoxGeometry(0.082, 0.028, 0.036)
+      );
+      const shrubGeo = this.getSharedUpgradeGeo(
+        'house-shrub',
+        () => new THREE.SphereGeometry(0.024, 6, 5)
+      );
+      const stoop = new THREE.Mesh(stoopGeo, this.upgradeTimberMat);
+      stoop.position.set(0, yBase + 0.011, 0.205);
+      const planter = new THREE.Mesh(boxPlanterGeo, this.upgradeTimberMat);
+      planter.position.set(0.145, yBase + 0.014, 0.165);
+      const shrub = new THREE.Mesh(shrubGeo, this.upgradeFoliageMat);
+      shrub.position.set(0.145, yBase + 0.034, 0.165);
+      group.add(stoop, planter, shrub);
+
+      if (level >= 2) {
+        // Casa II — Casa Ampliada: base em pedra, chaminé de alvenaria e anexo familiar iluminado
+        const plinthGeo = this.getSharedUpgradeGeo(
+          'house-plinth',
+          () => new THREE.CylinderGeometry(0.35, 0.38, 0.036, 6)
+        );
+        const plinth = new THREE.Mesh(plinthGeo, this.upgradeStoneMat);
+        plinth.position.set(0, plinthY + 0.015, 0);
+
+        const wingGeo = this.getSharedUpgradeGeo(
+          'house-wing-body',
+          () => new THREE.BoxGeometry(0.145, 0.125, 0.13)
+        );
+        const wingRoofGeo = this.getSharedUpgradeGeo(
+          'house-wing-roof',
+          () => new THREE.ConeGeometry(0.116, 0.088, 4)
+        );
+        const chimneyGeo = this.getSharedUpgradeGeo(
+          'house-chimney',
+          () => new THREE.BoxGeometry(0.042, 0.18, 0.042)
+        );
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const wing = new THREE.Mesh(wingGeo, this.upgradeCanvasMat);
+        wing.position.set(0.22, yBase + 0.064, -0.09);
+        const wingRoof = new THREE.Mesh(wingRoofGeo, this.upgradeRoofMat);
+        wingRoof.position.set(0.22, yBase + 0.17, -0.09);
+        wingRoof.rotation.y = Math.PI / 4;
+        const chimney = new THREE.Mesh(chimneyGeo, this.upgradeStoneMat);
+        chimney.position.set(-0.14, yBase + 0.14, -0.14);
+        const wingWin = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        wingWin.position.set(0.22, yBase + 0.072, -0.022);
+        group.add(plinth, wing, wingRoof, chimney, wingWin);
+      }
+
+      if (level >= 3) {
+        // Casa III — Casa Urbana: sobrado em enxaimel, varanda com balaustrada e lampião de calçada
+        const loftGeo = this.getSharedUpgradeGeo(
+          'house-loft-body',
+          () => new THREE.BoxGeometry(0.175, 0.115, 0.155)
+        );
+        const loftRoofGeo = this.getSharedUpgradeGeo(
+          'house-loft-roof',
+          () => new THREE.ConeGeometry(0.142, 0.105, 4)
+        );
+        const balconyGeo = this.getSharedUpgradeGeo(
+          'house-balcony',
+          () => new THREE.BoxGeometry(0.15, 0.024, 0.056)
+        );
+        const loft = new THREE.Mesh(loftGeo, this.upgradeTimberMat);
+        loft.position.set(-0.08, yBase + 0.185, -0.06);
+        const loftRoof = new THREE.Mesh(loftRoofGeo, this.upgradeRoofMat);
+        loftRoof.position.set(-0.08, yBase + 0.295, -0.06);
+        loftRoof.rotation.y = Math.PI / 4;
+        const balcony = new THREE.Mesh(balconyGeo, this.upgradeTimberMat);
+        balcony.position.set(-0.08, yBase + 0.15, 0.036);
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const upperWin = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        upperWin.position.set(-0.08, yBase + 0.2, 0.02);
+
+        const postGeo = this.getSharedUpgradeGeo(
+          'lantern-post',
+          () => new THREE.CylinderGeometry(0.014, 0.02, 0.14, 5)
+        );
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const streetPost = new THREE.Mesh(postGeo, this.upgradeDarkMetalMat);
+        streetPost.position.set(0.24, yBase + 0.07, 0.22);
+        const streetOrb = new THREE.Mesh(orbGeo, this.nightLanternGlowMat);
+        streetOrb.position.set(0.24, yBase + 0.15, 0.22);
+
+        const finialGeo = this.getSharedUpgradeGeo(
+          'mod-finial-sm',
+          () => new THREE.OctahedronGeometry(0.024, 0)
+        );
+        const vane = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
+        vane.position.set(-0.08, yBase + 0.36, -0.06);
+        group.add(loft, loftRoof, balcony, upperWin, streetPost, streetOrb, vane);
+      }
+
+      return group;
+    }
+
+    // ==================== VILA: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-village') {
+      // Nv. I+: marco comunitário e barris de suprimentos
+      const signPostGeo = this.getSharedUpgradeGeo(
+        'village-sign-post',
+        () => new THREE.CylinderGeometry(0.012, 0.015, 0.15, 5)
+      );
+      const signBoardGeo = this.getSharedUpgradeGeo(
+        'village-sign-board',
+        () => new THREE.BoxGeometry(0.075, 0.036, 0.014)
+      );
+      const crateGeo = this.getSharedUpgradeGeo(
+        'port-crate',
+        () => new THREE.BoxGeometry(0.044, 0.038, 0.044)
+      );
+      const signPost = new THREE.Mesh(signPostGeo, this.upgradeTimberMat);
+      signPost.position.set(0.18, yBase + 0.075, 0.22);
+      const signBoard = new THREE.Mesh(signBoardGeo, this.upgradeGoldMat);
+      signBoard.position.set(0.18, yBase + 0.135, 0.22);
+      const supplyCrate = new THREE.Mesh(crateGeo, this.upgradeTimberMat);
+      supplyCrate.position.set(-0.18, yBase + 0.02, 0.22);
+      group.add(signPost, signBoard, supplyCrate);
+
+      if (level >= 2) {
+        // Vila II — Vila Próspera: praça calçada em pedra, casa satélite e tenda comunitária
+        const cobbleGeo = this.getSharedUpgradeGeo(
+          'village-cobble-pad',
+          () => new THREE.CylinderGeometry(0.4, 0.43, 0.034, 6)
+        );
+        const cobble = new THREE.Mesh(cobbleGeo, this.upgradeStoneMat);
+        cobble.position.set(0, plinthY + 0.016, 0);
+        group.add(cobble);
+
+        const houseTemplate = this.modelCache.get('unit-house');
+        if (houseTemplate) {
+          const cottage = houseTemplate.clone(true);
+          this.applyOwnerMaterials(cottage, owner, false);
+          cottage.scale.setScalar(0.56);
+          cottage.position.set(0.24, yBase, -0.14);
+          cottage.rotation.y = -Math.PI / 5;
+          group.add(cottage);
+        } else {
+          const cotGeo = this.getSharedUpgradeGeo(
+            'village-cottage',
+            () => new THREE.BoxGeometry(0.13, 0.105, 0.12)
+          );
+          const cotRoofGeo = this.getSharedUpgradeGeo(
+            'village-cottage-roof',
+            () => new THREE.ConeGeometry(0.105, 0.08, 4)
+          );
+          const cot = new THREE.Mesh(cotGeo, this.upgradeCanvasMat);
+          cot.position.set(0.24, yBase + 0.054, -0.14);
+          const cotRoof = new THREE.Mesh(cotRoofGeo, this.upgradeRoofMat);
+          cotRoof.position.set(0.24, yBase + 0.142, -0.14);
+          cotRoof.rotation.y = Math.PI / 4;
+          group.add(cot, cotRoof);
+        }
+
+        const canopyGeo = this.getSharedUpgradeGeo(
+          'village-stall-canopy',
+          () => new THREE.BoxGeometry(0.13, 0.018, 0.09)
+        );
+        const rackPostGeo = this.getSharedUpgradeGeo(
+          'cabin-rack-post',
+          () => new THREE.BoxGeometry(0.016, 0.09, 0.016)
+        );
+        const p1 = new THREE.Mesh(rackPostGeo, this.upgradeTimberMat);
+        p1.position.set(0.16, yBase + 0.045, 0.11);
+        const p2 = new THREE.Mesh(rackPostGeo, this.upgradeTimberMat);
+        p2.position.set(0.26, yBase + 0.045, 0.11);
+        const canopy = new THREE.Mesh(canopyGeo, this.upgradeRoofMat);
+        canopy.position.set(0.21, yBase + 0.094, 0.11);
+        canopy.rotation.x = 0.2;
+
+        const postGeo = this.getSharedUpgradeGeo(
+          'lantern-post',
+          () => new THREE.CylinderGeometry(0.014, 0.02, 0.14, 5)
+        );
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const lampPost = new THREE.Mesh(postGeo, this.upgradeTimberMat);
+        lampPost.position.set(0.28, yBase + 0.07, 0.2);
+        const lampOrb = new THREE.Mesh(orbGeo, this.nightLanternGlowMat);
+        lampOrb.position.set(0.28, yBase + 0.15, 0.2);
+        group.add(p1, p2, canopy, lampPost, lampOrb);
+      }
+
+      if (level >= 3) {
+        // Vila III — Vila Central: casa comunal com cumeeira dourada, segunda casa satélite e feiras iluminadas
+        const guildGeo = this.getSharedUpgradeGeo(
+          'village-guild-hall',
+          () => new THREE.BoxGeometry(0.165, 0.155, 0.15)
+        );
+        const guildRoofGeo = this.getSharedUpgradeGeo(
+          'village-guild-roof',
+          () => new THREE.ConeGeometry(0.138, 0.115, 4)
+        );
+        const guild = new THREE.Mesh(guildGeo, this.upgradeStoneMat);
+        guild.position.set(-0.23, yBase + 0.08, -0.17);
+        const guildRoof = new THREE.Mesh(guildRoofGeo, this.upgradeRoofMat);
+        guildRoof.position.set(-0.23, yBase + 0.212, -0.17);
+        guildRoof.rotation.y = Math.PI / 4;
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const guildWin = new THREE.Mesh(winGeo, this.commerceGoldGlowMat);
+        guildWin.position.set(-0.23, yBase + 0.095, -0.092);
+
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.31, 0.18);
+
+        const finialGeo = this.getSharedUpgradeGeo(
+          'mod-finial-sm',
+          () => new THREE.OctahedronGeometry(0.024, 0)
+        );
+        const spireFinial = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
+        spireFinial.position.set(-0.23, yBase + 0.28, -0.17);
+
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const guildOrb = new THREE.Mesh(orbGeo, this.commerceGoldGlowMat);
+        guildOrb.position.set(0.24, yBase + 0.19, -0.14);
+        group.add(guild, guildRoof, guildWin, crest, spireFinial, guildOrb);
+      }
+
+      return group;
+    }
+
+    // ==================== MANSÃO: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'unit-mansion') {
+      // Nv. I+: pilares de entrada e sebes aparadas do solar
+      const gateGeo = this.getSharedUpgradeGeo(
+        'mansion-gatepost',
+        () => new THREE.BoxGeometry(0.044, 0.11, 0.044)
+      );
+      const hedgeGeo = this.getSharedUpgradeGeo(
+        'mansion-hedge',
+        () => new THREE.BoxGeometry(0.095, 0.046, 0.044)
+      );
+      const gL = new THREE.Mesh(gateGeo, this.upgradeStoneMat);
+      gL.position.set(-0.17, yBase + 0.055, 0.25);
+      const gR = new THREE.Mesh(gateGeo, this.upgradeStoneMat);
+      gR.position.set(0.17, yBase + 0.055, 0.25);
+      const hFront = new THREE.Mesh(hedgeGeo, this.upgradeFoliageMat);
+      hFront.position.set(0.19, yBase + 0.023, 0.18);
+      group.add(gL, gR, hFront);
+
+      if (level >= 2) {
+        // Mansão II — Mansão Aristocrática: terraço em mármore, jardim formal e ala colunada
+        const terraceGeo = this.getSharedUpgradeGeo(
+          'mansion-terrace',
+          () => new THREE.CylinderGeometry(0.41, 0.44, 0.036, 6)
+        );
+        const terrace = new THREE.Mesh(terraceGeo, this.upgradeStoneMat);
+        terrace.position.set(0, plinthY + 0.016, 0);
+
+        const wingGeo = this.getSharedUpgradeGeo(
+          'mansion-portico-body',
+          () => new THREE.BoxGeometry(0.165, 0.145, 0.145)
+        );
+        const wingRoofGeo = this.getSharedUpgradeGeo(
+          'mansion-portico-roof',
+          () => new THREE.ConeGeometry(0.132, 0.095, 4)
+        );
+        const wing = new THREE.Mesh(wingGeo, this.upgradeCanvasMat);
+        wing.position.set(0.24, yBase + 0.08, -0.09);
+        const wingRoof = new THREE.Mesh(wingRoofGeo, this.upgradeRoofMat);
+        wingRoof.position.set(0.24, yBase + 0.198, -0.09);
+        wingRoof.rotation.y = Math.PI / 4;
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const wingWin = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        wingWin.position.set(0.24, yBase + 0.09, -0.015);
+
+        const parterre = new THREE.Mesh(hedgeGeo, this.upgradeFoliageMat);
+        parterre.position.set(-0.22, yBase + 0.034, 0.14);
+
+        const postGeo = this.getSharedUpgradeGeo(
+          'lantern-post',
+          () => new THREE.CylinderGeometry(0.014, 0.02, 0.14, 5)
+        );
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const post2 = new THREE.Mesh(postGeo, this.upgradeDarkMetalMat);
+        post2.position.set(0.28, yBase + 0.075, 0.21);
+        const orb2 = new THREE.Mesh(orbGeo, this.commerceGoldGlowMat);
+        orb2.position.set(0.28, yBase + 0.155, 0.21);
+        group.add(terrace, wing, wingRoof, wingWin, parterre, post2, orb2);
+      }
+
+      if (level >= 3) {
+        // Mansão III — Solar Nobre: belvedere senhorial com cúpula dourada, espelho d'água e alas nobres
+        const belvBodyGeo = this.getSharedUpgradeGeo(
+          'mansion-belv-body',
+          () => new THREE.CylinderGeometry(0.09, 0.105, 0.23, 8)
+        );
+        const belvDomeGeo = this.getSharedUpgradeGeo(
+          'mansion-belv-dome',
+          () => new THREE.SphereGeometry(0.088, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.55)
+        );
+        const belvBody = new THREE.Mesh(belvBodyGeo, this.upgradeStoneMat);
+        belvBody.position.set(-0.21, yBase + 0.135, -0.17);
+        const belvDome = new THREE.Mesh(belvDomeGeo, this.upgradeGoldMat);
+        belvDome.position.set(-0.21, yBase + 0.248, -0.17);
+
+        const finialGeo = this.getSharedUpgradeGeo(
+          'tier4-finial',
+          () => new THREE.OctahedronGeometry(0.05, 0)
+        );
+        const crown = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
+        crown.scale.setScalar(0.62);
+        crown.position.set(-0.21, yBase + 0.36, -0.17);
+
+        const poolRimGeo = this.getSharedUpgradeGeo(
+          'mansion-pool-rim',
+          () => new THREE.CylinderGeometry(0.088, 0.095, 0.032, 8)
+        );
+        const poolWaterGeo = this.getSharedUpgradeGeo(
+          'mansion-pool-water',
+          () => new THREE.CylinderGeometry(0.072, 0.072, 0.016, 8)
+        );
+        const poolRim = new THREE.Mesh(poolRimGeo, this.upgradeStoneMat);
+        poolRim.position.set(0, yBase + 0.032, 0.25);
+        const poolWater = new THREE.Mesh(poolWaterGeo, this.waterMat);
+        poolWater.position.set(0, yBase + 0.044, 0.25);
+
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.34, 0.17);
+
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const belvLight = new THREE.Mesh(orbGeo, this.commerceGoldGlowMat);
+        belvLight.position.set(-0.21, yBase + 0.27, -0.075);
+        group.add(belvBody, belvDome, crown, poolRim, poolWater, crest, belvLight);
       }
 
       return group;
@@ -5161,6 +5538,201 @@ export class HexSceneController {
           const beacon = new THREE.Mesh(orbSmGeo, this.commerceGoldGlowMat);
           beacon.position.set(-0.048, 0.078, 0);
           sub.add(cL, cR, chainBar, beacon);
+          break;
+        }
+        case 'kitchen_garden': {
+          const bed = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-kg-bed', () => new THREE.BoxGeometry(0.115, 0.024, 0.095)),
+            this.upgradeTimberMat
+          );
+          bed.position.set(0, 0.012, 0);
+          const cropGeo = this.getSharedUpgradeGeo(
+            'mod-kg-crop',
+            () => new THREE.BoxGeometry(0.095, 0.024, 0.024)
+          );
+          const row1 = new THREE.Mesh(cropGeo, this.upgradeFoliageMat);
+          row1.position.set(0, 0.03, -0.022);
+          const row2 = new THREE.Mesh(cropGeo, this.upgradeFoliageMat);
+          row2.position.set(0, 0.03, 0.022);
+          const basket = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
+          basket.position.set(0.042, 0.02, 0.048);
+          sub.add(bed, row1, row2, basket);
+          break;
+        }
+        case 'domestic_workshop': {
+          const bench = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-dw-bench', () => new THREE.BoxGeometry(0.105, 0.038, 0.072)),
+            this.upgradeTimberMat
+          );
+          bench.position.set(0, 0.019, 0);
+          const roof = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-dw-roof', () => new THREE.BoxGeometry(0.115, 0.016, 0.084)),
+            this.upgradeRoofMat
+          );
+          roof.position.set(0, 0.086, 0);
+          roof.rotation.x = 0.18;
+          const p1 = new THREE.Mesh(postSmGeo, this.upgradeTimberMat);
+          p1.position.set(-0.046, 0.045, -0.028);
+          const p2 = new THREE.Mesh(postSmGeo, this.upgradeTimberMat);
+          p2.position.set(0.046, 0.045, -0.028);
+          const anvil = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-anvil', () => new THREE.BoxGeometry(0.036, 0.028, 0.022)),
+            this.upgradeDarkMetalMat
+          );
+          anvil.position.set(-0.022, 0.048, 0.012);
+          const lantern = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          lantern.position.set(0.046, 0.072, 0.032);
+          sub.add(bench, roof, p1, p2, anvil, lantern);
+          break;
+        }
+        case 'family_depot': {
+          const base = new THREE.Mesh(whBaseGeo, this.upgradeStoneMat);
+          base.scale.set(0.82, 0.82, 0.82);
+          base.position.set(0, 0.024, 0);
+          const loft = new THREE.Mesh(whLoftGeo, this.upgradeTimberMat);
+          loft.scale.set(0.82, 0.82, 0.82);
+          loft.position.set(0, 0.066, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
+          roof.scale.set(0.82, 0.82, 0.82);
+          roof.position.set(0, 0.112, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
+          crate.position.set(0.048, 0.015, 0.042);
+          sub.add(base, loft, roof, crate);
+          break;
+        }
+        case 'village_market_stall': {
+          const table = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vms-tbl', () => new THREE.BoxGeometry(0.118, 0.036, 0.075)),
+            this.upgradeTimberMat
+          );
+          table.position.set(0, 0.018, 0);
+          const awning = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vms-awning', () => new THREE.BoxGeometry(0.13, 0.016, 0.088)),
+            this.upgradeCanvasMat
+          );
+          awning.position.set(0, 0.086, 0);
+          awning.rotation.x = 0.22;
+          const p1 = new THREE.Mesh(postSmGeo, this.upgradeTimberMat);
+          p1.position.set(-0.05, 0.044, -0.028);
+          const p2 = new THREE.Mesh(postSmGeo, this.upgradeTimberMat);
+          p2.position.set(0.05, 0.044, -0.028);
+          const goods = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
+          goods.position.set(-0.024, 0.048, 0.008);
+          const orb = new THREE.Mesh(orbSmGeo, this.commerceGoldGlowMat);
+          orb.position.set(0.05, 0.075, 0.032);
+          sub.add(table, awning, p1, p2, goods, orb);
+          break;
+        }
+        case 'village_granary': {
+          const pad = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vg-pad', () => new THREE.CylinderGeometry(0.068, 0.074, 0.022, 8)),
+            this.upgradeStoneMat
+          );
+          pad.position.set(0, 0.011, 0);
+          const drum = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vg-drum', () => new THREE.CylinderGeometry(0.056, 0.06, 0.115, 8)),
+            this.upgradeTimberMat
+          );
+          drum.position.set(0, 0.078, 0);
+          const cap = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vg-cap', () => new THREE.ConeGeometry(0.068, 0.068, 8)),
+            this.upgradeRoofMat
+          );
+          cap.position.set(0, 0.168, 0);
+          const sack = new THREE.Mesh(crateSmGeo, this.upgradeCanvasMat);
+          sack.position.set(0.048, 0.015, 0.044);
+          const lamp = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          lamp.position.set(0, 0.105, 0.058);
+          sub.add(pad, drum, cap, sack, lamp);
+          break;
+        }
+        case 'village_workshop': {
+          const body = new THREE.Mesh(shopBodyGeo, this.upgradeTimberMat);
+          body.position.set(0, 0.042, 0);
+          const roof = new THREE.Mesh(shopRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0, 0.115, 0);
+          roof.rotation.y = Math.PI / 4;
+          const chimney = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-vw-chim', () => new THREE.BoxGeometry(0.028, 0.135, 0.028)),
+            this.upgradeStoneMat
+          );
+          chimney.position.set(-0.035, 0.095, -0.028);
+          const kiln = new THREE.Mesh(winSmGeo, this.upgradeEmberMat);
+          kiln.position.set(0, 0.045, 0.048);
+          const crate = new THREE.Mesh(crateSmGeo, this.upgradeDarkMetalMat);
+          crate.position.set(0.055, 0.015, 0.036);
+          sub.add(body, roof, chimney, kiln, crate);
+          break;
+        }
+        case 'noble_garden': {
+          const pad = new THREE.Mesh(plazaPadGeo, this.upgradeStoneMat);
+          pad.position.set(0, 0.008, 0);
+          const basin = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-ng-basin', () => new THREE.CylinderGeometry(0.044, 0.05, 0.028, 8)),
+            this.waterMat
+          );
+          basin.position.set(0, 0.024, 0);
+          const finial = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          finial.position.set(0, 0.054, 0);
+          const hedgeGeo = this.getSharedUpgradeGeo(
+            'mod-hedge',
+            () => new THREE.BoxGeometry(0.028, 0.028, 0.028)
+          );
+          const offsets: Array<[number, number]> = [
+            [-0.048, -0.048],
+            [0.048, -0.048],
+            [-0.048, 0.048],
+            [0.048, 0.048],
+          ];
+          sub.add(pad, basin, finial);
+          for (const [hx, hz] of offsets) {
+            const bush = new THREE.Mesh(hedgeGeo, this.upgradeFoliageMat);
+            bush.position.set(hx, 0.032, hz);
+            sub.add(bush);
+          }
+          break;
+        }
+        case 'banquet_hall': {
+          const hall = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-bh-body', () => new THREE.BoxGeometry(0.135, 0.095, 0.115)),
+            this.upgradeStoneMat
+          );
+          hall.position.set(0, 0.048, 0);
+          const roof = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-bh-roof', () => new THREE.ConeGeometry(0.105, 0.078, 4)),
+            this.upgradeRoofMat
+          );
+          roof.position.set(0, 0.132, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crest = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          crest.position.set(0, 0.175, 0);
+          const win = new THREE.Mesh(winSmGeo, this.windowWarmGlowMat);
+          win.position.set(0, 0.055, 0.058);
+          const colL = new THREE.Mesh(lampPoleGeo, this.upgradeGoldMat);
+          colL.position.set(-0.048, 0.042, 0.062);
+          const colR = new THREE.Mesh(lampPoleGeo, this.upgradeGoldMat);
+          colR.position.set(0.048, 0.042, 0.062);
+          sub.add(hall, roof, crest, win, colL, colR);
+          break;
+        }
+        case 'seigneurial_office': {
+          const body = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-so-body', () => new THREE.BoxGeometry(0.12, 0.098, 0.105)),
+            this.upgradeStoneMat
+          );
+          body.position.set(0, 0.049, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeGoldMat);
+          roof.scale.set(0.9, 0.9, 0.9);
+          roof.position.set(0, 0.128, 0);
+          roof.rotation.y = Math.PI / 4;
+          const crest = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          crest.position.set(0, 0.168, 0);
+          const win = new THREE.Mesh(winSmGeo, this.commerceGoldGlowMat);
+          win.position.set(0, 0.056, 0.054);
+          const brazier = new THREE.Mesh(orbSmGeo, this.commerceGoldGlowMat);
+          brazier.position.set(0.054, 0.052, 0.054);
+          sub.add(body, roof, crest, win, brazier);
           break;
         }
         default: {

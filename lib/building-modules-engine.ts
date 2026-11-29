@@ -58,6 +58,15 @@ export type BuildingModuleId =
   | 'res_lighting'
   | 'res_plaza'
   | 'castle_royal_archive'
+  | 'house_garden'
+  | 'house_workshop'
+  | 'house_depot'
+  | 'village_market_stall'
+  | 'village_granary'
+  | 'village_workshop'
+  | 'mansion_garden'
+  | 'mansion_banquet_hall'
+  | 'mansion_seigneurial_office'
   | 'acad_library'
   | 'acad_scriptorium'
   | 'acad_observatory'
@@ -118,6 +127,15 @@ export type BuildingModuleVisualKind =
   | 'street_lighting'
   | 'garden_plaza'
   | 'royal_archive'
+  | 'kitchen_garden'
+  | 'domestic_workshop'
+  | 'family_depot'
+  | 'village_market_stall'
+  | 'village_granary'
+  | 'village_workshop'
+  | 'noble_garden'
+  | 'banquet_hall'
+  | 'seigneurial_office'
   | 'library_wing'
   | 'scriptorium'
   | 'observatory'
@@ -158,6 +176,7 @@ export interface BuildingModuleEffect {
     Record<'gold' | 'wood' | 'stone' | 'food' | 'ore' | 'metal' | 'science', number>
   >;
   springSummerFoodPct?: number;
+  flatFood?: number;
   flatGold?: number;
   flatScience?: number;
   housingBonus?: number;
@@ -225,6 +244,7 @@ export interface BuildingModulesEvaluation {
 export interface AggregatedTileModuleEffects {
   prodPct: Record<'gold' | 'wood' | 'stone' | 'food' | 'ore' | 'metal' | 'science', number>;
   springSummerFoodPct: number;
+  flatFood: number;
   flatGold: number;
   flatScience: number;
   housingBonus: number;
@@ -892,6 +912,160 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
     },
     visual: { kind: 'royal_archive', footprintRadius: 0.085, defaultOffset: [0.32, -0.14] },
   },
+  house_garden: {
+    id: 'house_garden',
+    category: 'residential',
+    labelPt: 'Horta Familiar',
+    summaryPt: '+2 Alimento · +10 Armazém de Alimento · +1 Qualidade Urbana',
+    compatibleAssets: ['building-house'],
+    baseCost: makeCost({ gold: 55, wood: 10, stone: 4 }),
+    buildTimeTurns: 1,
+    requiredTech: null,
+    effects: {
+      flatFood: 2,
+      storageFoodBonus: 10,
+      urbanQualityBonus: 1,
+      regionalWeights: { agricultural: 1, urban: 1 },
+    },
+    visual: { kind: 'kitchen_garden', footprintRadius: 0.08, defaultOffset: [0.24, 0.21] },
+  },
+  house_workshop: {
+    id: 'house_workshop',
+    category: 'residential',
+    labelPt: 'Oficina Doméstica',
+    summaryPt: '+2 Ouro · +10% Logística · +1 Vocação Comercial',
+    compatibleAssets: ['building-house'],
+    baseCost: makeCost({ gold: 70, wood: 14, stone: 6 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      flatGold: 2,
+      logisticsBonusPct: 0.1,
+      regionalWeights: { commercial: 1, urban: 1 },
+    },
+    visual: { kind: 'domestic_workshop', footprintRadius: 0.08, defaultOffset: [-0.18, -0.26] },
+  },
+  house_depot: {
+    id: 'house_depot',
+    category: 'residential',
+    labelPt: 'Depósito Familiar',
+    summaryPt: '+25 Armazém Geral · +15 Armazém de Alimento · +15% proteção no inverno',
+    compatibleAssets: ['building-house'],
+    baseCost: makeCost({ gold: 65, wood: 14, stone: 8 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      storageGeneralBonus: 25,
+      storageFoodBonus: 15,
+      winterResilience: 0.15,
+    },
+    visual: { kind: 'family_depot', footprintRadius: 0.08, defaultOffset: [0.18, -0.25] },
+  },
+  village_market_stall: {
+    id: 'village_market_stall',
+    category: 'residential',
+    labelPt: 'Mercado Local',
+    summaryPt: '+4 Ouro · +10% Logística · +1 Cap. Território · +2 Vocação Comercial',
+    compatibleAssets: ['building-village'],
+    baseCost: makeCost({ gold: 135, wood: 20, stone: 12 }),
+    buildTimeTurns: 2,
+    requiredTech: 'trade',
+    effects: {
+      flatGold: 4,
+      logisticsBonusPct: 0.1,
+      adminCapacityBonus: 1,
+      regionalWeights: { commercial: 2, urban: 1 },
+    },
+    visual: { kind: 'village_market_stall', footprintRadius: 0.085, defaultOffset: [0.24, 0.21] },
+  },
+  village_granary: {
+    id: 'village_granary',
+    category: 'residential',
+    labelPt: 'Celeiro Comunitário',
+    summaryPt: '+45 Arm. Alimento · +15 Arm. Geral · +25% Inverno · +20% Seca',
+    compatibleAssets: ['building-village'],
+    baseCost: makeCost({ gold: 120, wood: 22, stone: 12 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      storageFoodBonus: 45,
+      storageGeneralBonus: 15,
+      winterResilience: 0.25,
+      droughtResilience: 0.2,
+      regionalWeights: { agricultural: 2 },
+    },
+    visual: { kind: 'village_granary', footprintRadius: 0.085, defaultOffset: [-0.24, -0.22] },
+  },
+  village_workshop: {
+    id: 'village_workshop',
+    category: 'residential',
+    labelPt: 'Oficina Coletiva',
+    summaryPt: '+3 Ouro · +15% Logística · +20 Armazém Geral · +2 Vocação Urbana',
+    compatibleAssets: ['building-village'],
+    baseCost: makeCost({ gold: 145, wood: 20, stone: 16, metal: 2 }),
+    buildTimeTurns: 2,
+    requiredTech: 'construction',
+    effects: {
+      flatGold: 3,
+      logisticsBonusPct: 0.15,
+      storageGeneralBonus: 20,
+      regionalWeights: { urban: 2, commercial: 1 },
+    },
+    visual: { kind: 'village_workshop', footprintRadius: 0.085, defaultOffset: [0.22, -0.22] },
+  },
+  mansion_garden: {
+    id: 'mansion_garden',
+    category: 'residential',
+    labelPt: 'Jardim Nobre',
+    summaryPt: '+4 Qualidade Urbana · +1.5 Influência · +2 Ouro · +3 Vocação Urbana',
+    compatibleAssets: ['unit-mansion'],
+    baseCost: makeCost({ gold: 165, wood: 16, stone: 22 }),
+    buildTimeTurns: 2,
+    requiredTech: 'construction',
+    effects: {
+      urbanQualityBonus: 4,
+      influenceBonus: 1.5,
+      flatGold: 2,
+      regionalWeights: { urban: 3 },
+    },
+    visual: { kind: 'noble_garden', footprintRadius: 0.085, defaultOffset: [0.0, -0.32] },
+  },
+  mansion_banquet_hall: {
+    id: 'mansion_banquet_hall',
+    category: 'residential',
+    labelPt: 'Salão Nobre',
+    summaryPt: '+5 Ouro · +3 Qualidade Urbana · +2.0 Influência · +2 Vocação Comercial',
+    compatibleAssets: ['unit-mansion'],
+    baseCost: makeCost({ gold: 220, wood: 24, stone: 26, metal: 4 }),
+    buildTimeTurns: 3,
+    requiredTech: 'engineering',
+    effects: {
+      flatGold: 5,
+      urbanQualityBonus: 3,
+      influenceBonus: 2.0,
+      maintenanceDelta: 1,
+      regionalWeights: { commercial: 2, urban: 2 },
+    },
+    visual: { kind: 'banquet_hall', footprintRadius: 0.085, defaultOffset: [0.24, -0.2] },
+  },
+  mansion_seigneurial_office: {
+    id: 'mansion_seigneurial_office',
+    category: 'residential',
+    labelPt: 'Escritório Senhorial',
+    summaryPt: '+2 Cap. Território · +2.5 Influência · +15% Logística · +3 Ouro',
+    compatibleAssets: ['unit-mansion'],
+    baseCost: makeCost({ gold: 205, wood: 20, stone: 24, metal: 3 }),
+    buildTimeTurns: 3,
+    requiredTech: 'construction',
+    effects: {
+      adminCapacityBonus: 2,
+      influenceBonus: 2.5,
+      logisticsBonusPct: 0.15,
+      flatGold: 3,
+      regionalWeights: { urban: 2 },
+    },
+    visual: { kind: 'seigneurial_office', footprintRadius: 0.085, defaultOffset: [0.0, 0.31] },
+  },
 
   // ======================== ACADÊMICO & MILITAR ========================
   acad_library: {
@@ -1215,18 +1389,33 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     cabin_tracking_post: [0.28, 0.14],
     cabin_storehouse: [0.0, 0.31],
   },
+  'building-house': {
+    res_extension: [-0.32, 0.0],
+    res_well: [0.32, -0.02],
+    res_lighting: [-0.25, 0.21],
+    res_plaza: [0.0, 0.32],
+    house_garden: [0.24, 0.21],
+    house_workshop: [-0.18, -0.26],
+    house_depot: [0.18, -0.25],
+  },
   'building-village': {
-    res_extension: [-0.33, 0.0],
-    res_well: [0.33, 0.08],
+    res_extension: [-0.33, 0.02],
+    res_well: [0.33, 0.06],
     res_lighting: [-0.23, 0.22],
-    res_plaza: [0.22, -0.22],
+    res_plaza: [0.0, 0.32],
+    village_market_stall: [0.24, 0.21],
+    village_granary: [-0.24, -0.22],
+    village_workshop: [0.22, -0.22],
   },
   'unit-mansion': {
-    res_extension: [0.29, -0.02],
-    res_well: [-0.29, 0.02],
+    res_extension: [0.31, 0.0],
+    res_well: [-0.31, 0.0],
     res_lighting: [0.24, 0.2],
     res_plaza: [-0.24, 0.2],
     castle_royal_archive: [-0.24, -0.2],
+    mansion_garden: [0.0, -0.32],
+    mansion_banquet_hall: [0.24, -0.2],
+    mansion_seigneurial_office: [0.0, 0.31],
   },
   'building-castle': {
     res_extension: [0.32, 0.12],
@@ -1414,6 +1603,7 @@ export function aggregateTileModuleEffects(
   const result: AggregatedTileModuleEffects = {
     prodPct: { gold: 0, wood: 0, stone: 0, food: 0, ore: 0, metal: 0, science: 0 },
     springSummerFoodPct: 0,
+    flatFood: 0,
     flatGold: 0,
     flatScience: 0,
     housingBonus: 0,
@@ -1452,6 +1642,7 @@ export function aggregateTileModuleEffects(
       }
     }
     result.springSummerFoodPct += eff.springSummerFoodPct ?? 0;
+    result.flatFood += eff.flatFood ?? 0;
     result.flatGold += eff.flatGold ?? 0;
     result.flatScience += eff.flatScience ?? 0;
     result.housingBonus += eff.housingBonus ?? 0;

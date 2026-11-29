@@ -1,6 +1,6 @@
 import type { HexAssetEntry } from './godot-docs';
-import { getBuildingDefinition } from './buildings-catalog';
 import { aggregateTileModuleEffects, getInstalledModules } from './building-modules-engine';
+import { getBuildingLevel, getEffectiveBuildingStats } from './building-upgrade-engine';
 import { hexKey, type AxialCoord, type HexOwner, type HexWorldState } from './hex-engine';
 import type { RoadConnectivitySummary, RoadMap } from './road-engine';
 import { getHexTerrainAndResource } from './terrain-engine';
@@ -389,8 +389,12 @@ export function evaluateRegionalWorld(params: {
         forestKeys.push(key);
       }
       if (HOUSING_BUILDINGS.has(assetName)) {
-        const bDef = getBuildingDefinition(assetName);
-        scores.urban += (Math.min(8, bDef.housingCapacity) * 0.38 + 1.2) * weight;
+        const lv = getBuildingLevel(tile);
+        const stats = getEffectiveBuildingStats(assetName, lv);
+        scores.urban += (Math.min(18, stats.housingCapacity) * 0.28 + 1.2 + (lv - 1) * 0.65) * weight;
+        if ((assetName === 'building-village' || assetName === 'unit-mansion') && lv >= 2) {
+          scores.commercial += (lv - 1) * 0.75 * weight;
+        }
         housingKeys.push(key);
       }
       if (COMMERCE_BUILDINGS.has(assetName)) {
