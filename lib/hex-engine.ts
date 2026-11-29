@@ -233,6 +233,21 @@ export function placeHexInState(
       ? (previous?.mountainDeposit ?? getMountainDepositType(q, r, previous, assets))
       : undefined;
 
+  const prevAssetName =
+    previous && typeof previous.structureIndex === 'number'
+      ? assets[previous.structureIndex]?.name
+      : undefined;
+  const preservedBaseTerrainAsset =
+    previous?.meta?.baseTerrainAsset ??
+    (prevAssetName && isNaturalTerrainAssetName(prevAssetName) ? prevAssetName : undefined);
+  const nextMeta =
+    previous?.meta || preservedBaseTerrainAsset
+      ? {
+          ...(previous?.meta ?? {}),
+          ...(preservedBaseTerrainAsset ? { baseTerrainAsset: preservedBaseTerrainAsset } : {}),
+        }
+      : undefined;
+
   const nextHexes: Record<string, PlacedHex> = {
     ...state.hexes,
     [key]: {
@@ -247,7 +262,7 @@ export function placeHexInState(
       ...(resolvedMountainDeposit ? { mountainDeposit: resolvedMountainDeposit } : {}),
       ...(typeof previous?.woodStock === 'number' ? { woodStock: previous.woodStock } : {}),
       ...(previous?.rareFeature ? { rareFeature: previous.rareFeature } : {}),
-      ...(previous?.meta ? { meta: previous.meta } : {}),
+      ...(nextMeta ? { meta: nextMeta } : {}),
     },
   };
 
@@ -298,9 +313,16 @@ export function demolishHexInState(
     (existing.forestDepleted === true ||
       (typeof existing.woodStock === 'number' &&
         existing.woodStock <= DEFAULT_FOREST_DEPLETION_THRESHOLD));
+  const savedBaseAsset = existing.meta?.baseTerrainAsset;
+  const savedBaseValid =
+    !isDepletedForest &&
+    typeof savedBaseAsset === 'string' &&
+    isNaturalTerrainAssetName(savedBaseAsset);
   const baseAssetName = isDepletedForest
     ? DEPLETED_FOREST_ASSET_NAME
-    : TERRAIN_METADATA[terrainInfo.terrainType].defaultAssetName;
+    : savedBaseValid
+      ? savedBaseAsset
+      : TERRAIN_METADATA[terrainInfo.terrainType].defaultAssetName;
   const baseAssetIndex = assets.findIndex((a) => a.name === baseAssetName);
   const nextStructureIndex =
     baseAssetIndex >= 0 ? baseAssetIndex : existing.structureIndex;
@@ -322,7 +344,14 @@ export function demolishHexInState(
           level: undefined,
           modules: undefined,
           ...(existing.meta
-            ? { meta: { ...existing.meta, level: undefined, modules: undefined } }
+            ? {
+                meta: {
+                  ...existing.meta,
+                  level: undefined,
+                  modules: undefined,
+                  baseTerrainAsset: undefined,
+                },
+              }
             : {}),
         },
       },

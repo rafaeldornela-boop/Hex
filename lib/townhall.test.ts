@@ -319,3 +319,97 @@ test('Prefeitura upgrades and civic modules increase territorial capacity and lo
     'Prefeitura III + civic modules should boost local influence'
   );
 });
+
+test('Prefeitura elevates terrain terrace cleanly and preserves baseTerrainAsset across build, save/load, and demolish', async () => {
+  const { resolveTownhallTerrainComposition } = await import('./terrain-engine');
+  const { getBuildingBaseSurfaceY } = await import('./building-modules-engine');
+  const { placeHexInState, demolishHexInState } = await import('./hex-engine');
+
+  assert.equal(getBuildingBaseSurfaceY('building-townhall'), 0);
+
+  // Check terrace specs across all 4 supported terrain bases
+  const grassComp = resolveTownhallTerrainComposition(
+    { q: 0, r: 0, terrainType: 'plains', structureIndex: idxOf('grass') },
+    HEX_ASSETS
+  );
+  const dirtComp = resolveTownhallTerrainComposition(
+    { q: 1, r: -1, terrainType: 'fertile', structureIndex: idxOf('dirt') },
+    HEX_ASSETS
+  );
+  const grassHillComp = resolveTownhallTerrainComposition(
+    { q: 2, r: 0, terrainType: 'plains', structureIndex: idxOf('grass-hill') },
+    HEX_ASSETS
+  );
+  const stoneHillComp = resolveTownhallTerrainComposition(
+    { q: 0, r: 2, terrainType: 'mountain', structureIndex: idxOf('stone-hill') },
+    HEX_ASSETS
+  );
+
+  for (const comp of [grassComp, dirtComp, grassHillComp, stoneHillComp]) {
+    assert.ok(comp.terraceTopYLocal > comp.terraceBottomYLocal);
+    assert.ok(comp.terraceBottomYLocal > 0);
+    assert.ok(comp.terraceRadiusTopLocal < comp.terraceRadiusBottomLocal);
+  }
+  assert.equal(grassComp.baseAssetName, 'grass');
+  assert.equal(grassComp.isHill, false);
+  assert.equal(dirtComp.baseAssetName, 'dirt');
+  assert.equal(dirtComp.isHill, false);
+  assert.equal(grassHillComp.baseAssetName, 'grass-hill');
+  assert.equal(grassHillComp.isHill, true);
+  assert.equal(stoneHillComp.baseAssetName, 'stone-hill');
+  assert.equal(stoneHillComp.isHill, true);
+
+  // Build Prefeitura over grass-hill -> baseTerrainAsset persists in worldState, save/load, and restores on demolish
+  let state = createStarterKingdomState(HEX_ASSETS, 42026);
+  const capital = state.playerCapital!;
+  state = demolishInKingdom(state, capital.q, capital.r, HEX_ASSETS).nextState;
+
+  const hillCoord = { q: capital.q + 1, r: capital.r };
+  const hillKey = hexKey(hillCoord.q, hillCoord.r);
+  state = {
+    ...state,
+    worldState: {
+      ...state.worldState,
+      hexes: {
+        ...state.worldState.hexes,
+        [hillKey]: {
+          ...state.worldState.hexes[hillKey],
+          owner: 'player',
+          terrainType: 'plains',
+          structureIndex: idxOf('grass-hill'),
+        },
+      },
+    },
+  };
+
+  const placedWorld = placeHexInState(
+    state.worldState,
+    hillCoord.q,
+    hillCoord.r,
+    idxOf('building-townhall'),
+    90,
+    0,
+    HEX_ASSETS
+  );
+  assert.equal(placedWorld.hexes[hillKey].meta?.baseTerrainAsset, 'grass-hill');
+  assert.equal(
+    resolveTownhallTerrainComposition(placedWorld.hexes[hillKey], HEX_ASSETS).baseAssetName,
+    'grass-hill'
+  );
+
+  // Save/load preserves meta.baseTerrainAsset
+  const saved = serializeKingdomState({ ...state, worldState: placedWorld });
+  const loaded = deserializeKingdomState(saved, HEX_ASSETS.length)!;
+  assert.equal(loaded.worldState.hexes[hillKey].meta?.baseTerrainAsset, 'grass-hill');
+
+  // Demolish restores grass-hill and clears baseTerrainAsset
+  const restoredWorld = demolishHexInState(
+    loaded.worldState,
+    hillCoord.q,
+    hillCoord.r,
+    0,
+    HEX_ASSETS
+  );
+  assert.equal(HEX_ASSETS[restoredWorld.hexes[hillKey].structureIndex]?.name, 'grass-hill');
+  assert.equal(restoredWorld.hexes[hillKey].meta?.baseTerrainAsset, undefined);
+});

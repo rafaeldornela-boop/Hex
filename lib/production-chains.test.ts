@@ -818,3 +818,142 @@ test('ETAPA 3 compatibilidade de save preserva depósitos, estoque florestal e c
   assert.equal(econAfter.stoneNet, econBefore.stoneNet);
 });
 
+test('Mercado comercializa produtores distantes por estradas Nv1-5, atravessa Pontes, integra Porto e responde a excedentes e módulos', () => {
+  // Mercado em (0,0), Vila em (0,1), Fazenda distante em (3,0), Serraria em (4,0) sobre ponte em (2,0)
+  const baseTiles = [
+    makeTile(0, 0, 'plains', 'building-market'),
+    makeTile(-1, 0, 'plains', 'building-townhall'),
+    makeTile(0, 1, 'plains', 'building-village'),
+    makeTile(1, 0, 'plains', 'grass'),
+    makeTile(2, 0, 'water', 'bridge'),
+    makeTile(3, 0, 'fertile', 'building-farm'),
+    makeTile(4, 0, 'forest', 'dirt-lumber'),
+  ];
+
+  // Sem estradas: Mercado (0,0) não alcança Fazenda (3,0) nem Serraria (4,0)
+  const noRoadState = makeKingdom(baseTiles);
+  const noRoadEcon = getKingdomEconomy(noRoadState, HEX_ASSETS);
+  const noRoadMarket = noRoadEcon.buildingsByKey['0,0'];
+  assert.equal(noRoadMarket.marketDetails?.roadConnectedProducersCount, 0);
+  assert.equal(noRoadMarket.marketDetails?.producers.length, 0);
+
+  // Com Estrada Nv2 ao longo da rota (0,0)-(1,0)-[ponte 2,0]-(3,0)-(4,0) -> alcança Fazenda em 3 hops
+  const roadLv2State = makeKingdom(baseTiles, {
+    roads: {
+      '0,0': { q: 0, r: 0, level: 2, owner: 'player' },
+      '1,0': { q: 1, r: 0, level: 2, owner: 'player' },
+      '3,0': { q: 3, r: 0, level: 2, owner: 'player' },
+      '4,0': { q: 4, r: 0, level: 2, owner: 'player' },
+    },
+  });
+  const roadLv2Econ = getKingdomEconomy(roadLv2State, HEX_ASSETS);
+  const roadLv2Market = roadLv2Econ.buildingsByKey['0,0'];
+  assert.ok((roadLv2Market.marketDetails?.roadConnectedProducersCount ?? 0) >= 1);
+  assert.ok(roadLv2Market.actualProduction.gold > noRoadMarket.actualProduction.gold);
+  assert.ok(roadLv2Market.positiveNeighborKeys.includes('3,0'));
+  assert.ok(roadLv2Market.marketDetails?.routeSummaryPt);
+
+  // Evoluindo rota para Via Comercial Nv5 -> alcança Serraria (4 hops) + maior fluxo viário
+  const roadLv5State = makeKingdom(baseTiles, {
+    roads: {
+      '0,0': { q: 0, r: 0, level: 5, owner: 'player' },
+      '1,0': { q: 1, r: 0, level: 5, owner: 'player' },
+      '3,0': { q: 3, r: 0, level: 5, owner: 'player' },
+      '4,0': { q: 4, r: 0, level: 5, owner: 'player' },
+    },
+  });
+  const roadLv5Econ = getKingdomEconomy(roadLv5State, HEX_ASSETS);
+  const roadLv5Market = roadLv5Econ.buildingsByKey['0,0'];
+  assert.ok((roadLv5Market.marketDetails?.roadConnectedProducersCount ?? 0) >= 2);
+  assert.ok(
+    (roadLv5Market.marketDetails?.roadFlowBonusPct ?? 0) >
+      (roadLv2Market.marketDetails?.roadFlowBonusPct ?? 0)
+  );
+  assert.ok(roadLv5Market.actualProduction.gold > roadLv2Market.actualProduction.gold);
+
+  // Integração com Porto e Excedentes + Cadeias completas (Fazenda->Moinho->Mercado e Mina->Fundição->Mercado)
+  const portAndChainsTiles = [
+    ...baseTiles,
+    makeTile(-1, 1, 'fertile', 'building-mill'),
+    makeTile(-2, 1, 'fertile', 'building-farm'),
+    makeTile(0, -1, 'mountain', 'building-mine', { mountainDeposit: 'ore' }),
+    makeTile(1, -1, 'plains', 'building-smelter'),
+    makeTile(2, -1, 'water', 'building-port'),
+  ];
+  const withPortLowStock = makeKingdom(portAndChainsTiles, {
+    resources: { wood: 10, stone: 10, food: 10, ore: 10, metal: 2, science: 0 },
+    roads: {
+      '0,0': { q: 0, r: 0, level: 5, owner: 'player' },
+      '1,0': { q: 1, r: 0, level: 5, owner: 'player' },
+      '1,-1': { q: 1, r: -1, level: 5, owner: 'player' },
+      '2,-1': { q: 2, r: -1, level: 5, owner: 'player' },
+      '3,0': { q: 3, r: 0, level: 5, owner: 'player' },
+      '4,0': { q: 4, r: 0, level: 5, owner: 'player' },
+    },
+  });
+  const withPortHighSurplus = makeKingdom(portAndChainsTiles, {
+    resources: { wood: 180, stone: 180, food: 180, ore: 120, metal: 60, science: 0 },
+    roads: withPortLowStock.roads,
+  });
+
+  const portLowEcon = getKingdomEconomy(withPortLowStock, HEX_ASSETS);
+  const portHighEcon = getKingdomEconomy(withPortHighSurplus, HEX_ASSETS);
+  const portMarket = portHighEcon.buildingsByKey['0,0'];
+
+  assert.equal(portMarket.marketDetails?.portConnected, true);
+  assert.ok(
+    (portMarket.marketDetails?.surplusBonusPct ?? 0) >
+      (portLowEcon.buildingsByKey['0,0'].marketDetails?.surplusBonusPct ?? 0)
+  );
+  assert.ok(
+    portMarket.actualProduction.gold > portLowEcon.buildingsByKey['0,0'].actualProduction.gold
+  );
+
+  // Todos os 4 módulos do Mercado enriquecem comércio e expõem nota modular
+  const withModulesTiles = portAndChainsTiles.map((t) =>
+    t.q === 0 && t.r === 0
+      ? {
+          ...t,
+          level: 3,
+          modules: [
+            'market_warehouse',
+            'market_expanded_stalls',
+            'market_exchange',
+            'market_trade_center',
+          ],
+        }
+      : t
+  );
+  const modState = makeKingdom(withModulesTiles, {
+    resources: withPortHighSurplus.resources,
+    roads: withPortHighSurplus.roads,
+  });
+  const modEcon = getKingdomEconomy(modState, HEX_ASSETS);
+  const modMarket = modEcon.buildingsByKey['0,0'];
+  assert.ok(modMarket.actualProduction.gold > portMarket.actualProduction.gold);
+  assert.ok(modMarket.marketDetails?.moduleCommerceNotePt);
+  assert.match(modMarket.marketDetails?.moduleCommerceNotePt ?? '', /Armazém/);
+  assert.match(modMarket.marketDetails?.moduleCommerceNotePt ?? '', /Centro Comercial/);
+
+  // Porto conectado ao Mercado aumenta também o bônus global em computeMarketSummary
+  const noPortSummary = computeMarketSummary({
+    worldState: roadLv5State.worldState,
+    resources: roadLv5State.resources,
+    economy: roadLv5Econ,
+    unlockedTechs: ['trade'],
+    factions: roadLv5State.factions,
+    activeEffects: roadLv5State.activeEffects,
+    assets: HEX_ASSETS,
+  });
+  const withPortSummary = computeMarketSummary({
+    worldState: modState.worldState,
+    resources: modState.resources,
+    economy: modEcon,
+    unlockedTechs: ['trade'],
+    factions: modState.factions,
+    activeEffects: modState.activeEffects,
+    assets: HEX_ASSETS,
+  });
+  assert.ok(withPortSummary.tradeBonusPercent > noPortSummary.tradeBonusPercent);
+});
+

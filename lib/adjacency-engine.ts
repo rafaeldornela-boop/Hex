@@ -19,6 +19,13 @@ import {
   type TerrainType,
 } from './terrain-engine';
 import { AXIAL_DIRECTIONS, axialDistance, getAxialNeighbors } from './territory-engine';
+import {
+  ROAD_CATALOG,
+  findRoadCommerceRoutes,
+  type RoadCommerceRoute,
+  type RoadLevel,
+  type RoadMap,
+} from './road-engine';
 
 export type PoolKind =
   | 'hunting'
@@ -2352,6 +2359,13 @@ export interface MarketCommerceReport {
   sharedWithMarketKeys: string[];
   suppliedProducerKeys: string[];
   demandProviderKeys: string[];
+  connectedViaRoadKeys?: string[];
+  roadRoutesByProducerKey?: Record<string, RoadCommerceRoute>;
+  portConnected?: boolean;
+  bestRoadLevel?: number;
+  roadFlowBonusPct?: number;
+  surplusBonusPct?: number;
+  moduleCommerceNotePt?: string | null;
 }
 
 export interface LocalCommerceChainResult {
@@ -2362,9 +2376,10 @@ export interface LocalCommerceChainResult {
 }
 
 /**
- * Integrates Mercado with adjacent producers and Villages/housing demand.
+ * Integrates Mercado with adjacent and road-linked producers, Villages/housing demand, and Ports.
  * - Distinct product types earn higher efficiency than identical duplicates.
- * - Neighboring Markets share adjacent producer supply & Village demand proportionally.
+ * - Road level (Lv 1-5), bridges, terrain friction, surplus output, and Market modules govern throughput.
+ * - Neighboring Markets share adjacent/road-connected supply & demand proportionally.
  * - Produces zero physical resources; returns pure commercial gold.
  */
 export function solveLocalCommerceChain(params: {
@@ -2375,27 +2390,88 @@ export function solveLocalCommerceChain(params: {
     r: number;
     capacityWeight: number;
     workerRatio: number;
+    roadLevel?: number;
+    installedModules?: string[];
   }>;
-  activeProducersByKey: Record<string, { assetName: string; q: number; r: number; isActive: boolean }>;
-  housingDemandByKey: Record<string, { assetName: string; q: number; r: number; weight: number }>;
+  activeProducersByKey: Record<
+    string,
+    {
+      assetName: string;
+      q: number;
+      r: number;
+      isActive: boolean;
+      outputUnits?: number;
+      surplusBonusPct?: number;
+    }
+  >;
+  housingDemandByKey: Record<
+    string,
+    { assetName: string; q: number; r: number; weight: number }
+  >;
+  roads?: RoadMap;
+  cityCenters?: Array<{ center: AxialCoord; level: number }>;
+  assets?: HexAssetEntry[];
+  underConstructionKeys?: Set<string>;
+  owner?: HexOwner;
   configOverrides?: AdjacencyPoolConfigOverrides;
 }): LocalCommerceChainResult {
   const {
+    worldState,
     markets,
     activeProducersByKey,
     housingDemandByKey,
+    roads,
+    cityCenters,
+    assets,
+    underConstructionKeys,
+    owner = 'player',
     configOverrides,
   } = params;
   const config = resolveAdjacencyConfig(configOverrides);
+
+  const hasRoadRouting = Boolean(
+    roads && assets && Object.keys(roads).length > 0
+  );
+  const allTargetKeys = new Set<string>([
+    ...Object.keys(activeProducersByKey),
+    ...Object.keys(housingDemandByKey),
+  ]);
+
+  const routesByMarketKey: Record<string, Record<string, RoadCommerceRoute>> = {};
+  if (hasRoadRouting && roads && assets) {
+    for (const m of markets) {
+      if (m.workerRatio <= 0) {
+        routesByMarketKey[m.key] = {};
+        continue;
+      }
+      routesByMarketKey[m.key] = findRoadCommerceRoutes({
+        worldState,
+        roads,
+        originCoord: { q: m.q, r: m.r },
+        targetKeys: allTargetKeys,
+        cityCenters,
+        assets,
+        owner,
+        underConstructionKeys,
+      });
+    }
+  }
 
   const supplyProviders: PoolProviderNode[] = [];
   const supplyEdges: PoolEdge[] = [];
   for (const [pKey, prod] of Object.entries(activeProducersByKey)) {
     const category = PRODUCER_COMMERCE_CATEGORY[prod.assetName];
     if (!category || !prod.isActive) continue;
-    const unitCap = PROCESSED_COMMERCE_CATEGORIES.has(category)
+    const processedMult = PROCESSED_COMMERCE_CATEGORIES.has(category)
       ? config.commerce.processedProducerMultiplier
       : 1.0;
+    const outputScale =
+      typeof prod.outputUnits === 'number'
+        ? Math.max(0.75, Math.min(1.45, 0.78 + prod.outputUnits * 0.02))
+        : 1.0;
+    const surplusScale =
+      1 + Math.max(0, Math.min(0.3, (prod.surplusBonusPct ?? 0) / 100));
+    const unitCap = roundPoolValue(processedMult * outputScale * surplusScale);
     supplyProviders.push({
       key: pKey,
       baseCapacity: unitCap,
@@ -2404,7 +2480,9 @@ export function solveLocalCommerceChain(params: {
     });
     for (const m of markets) {
       if (m.workerRatio <= 0) continue;
-      if (axialDistance({ q: prod.q, r: prod.r }, { q: m.q, r: m.r }) === 1) {
+      const isAdj = axialDistance({ q: prod.q, r: prod.r }, { q: m.q, r: m.r }) === 1;
+      const roadRoute = routesByMarketKey[m.key]?.[pKey];
+      if (isAdj || roadRoute) {
         supplyEdges.push({ providerKey: pKey, consumerKey: m.key });
       }
     }
@@ -2422,17 +2500,32 @@ export function solveLocalCommerceChain(params: {
     });
     for (const m of markets) {
       if (m.workerRatio <= 0) continue;
-      if (axialDistance({ q: house.q, r: house.r }, { q: m.q, r: m.r }) === 1) {
+      const isAdj = axialDistance({ q: house.q, r: house.r }, { q: m.q, r: m.r }) === 1;
+      const roadRoute = routesByMarketKey[m.key]?.[hKey];
+      if (isAdj || roadRoute) {
         demandEdges.push({ providerKey: hKey, consumerKey: m.key });
       }
     }
   }
 
-  const marketConsumers: PoolConsumerNode[] = markets.map((m) => ({
-    key: m.key,
-    assetName: 'building-market',
-    demand: m.workerRatio > 0 ? Math.max(1, m.capacityWeight * 10 * m.workerRatio) : 0,
-  }));
+  const marketConsumers: PoolConsumerNode[] = markets.map((m) => {
+    const mods = new Set(m.installedModules ?? []);
+    const moduleCapBonus =
+      (mods.has('market_warehouse') ? 0.25 : 0) +
+      (mods.has('market_expanded_stalls') ? 0.35 : 0) +
+      (mods.has('market_exchange') ? 0.2 : 0) +
+      (mods.has('market_trade_center') ? 0.6 : 0);
+    const roadTierCapMult =
+      m.roadLevel && m.roadLevel >= 1
+        ? 1 + (ROAD_CATALOG[Math.min(5, m.roadLevel) as RoadLevel].cargoCapacityMult - 0.85) * 0.4
+        : 1.0;
+    const effectiveCapWeight = (m.capacityWeight + moduleCapBonus) * roadTierCapMult;
+    return {
+      key: m.key,
+      assetName: 'building-market',
+      demand: m.workerRatio > 0 ? Math.max(1, effectiveCapWeight * 10 * m.workerRatio) : 0,
+    };
+  });
 
   const supplyPool = solveSharedPoolAllocations({
     kind: 'commerce',
@@ -2458,11 +2551,19 @@ export function solveLocalCommerceChain(params: {
     const dAlloc = demandPool.consumersByKey[m.key];
     const allocatedSupplyUnits = sAlloc?.allocated ?? 0;
     const allocatedDemandUnits = dAlloc?.allocated ?? 0;
+    const marketRoutes = routesByMarketKey[m.key] ?? {};
+    const mods = new Set(m.installedModules ?? []);
 
     // Count distinct product categories among allocated providers and apply diminishing returns to duplicates
     const seenByCat = new Map<LocalCommerceProductCategory, number>();
     const suppliedProducerKeys: string[] = [];
+    const connectedViaRoadKeys: string[] = [];
+    const roadRoutesByProducerKey: Record<string, RoadCommerceRoute> = {};
     let effectiveVolume = 0;
+    let portConnected = false;
+    let bestRouteRoadLevel = m.roadLevel ?? 0;
+    let surplusWeightedSum = 0;
+    let surplusCount = 0;
 
     for (const [pKey, amount] of Object.entries(sAlloc?.allocationsByProviderKey ?? {})) {
       if (amount <= 0) continue;
@@ -2470,10 +2571,28 @@ export function solveLocalCommerceChain(params: {
       if (!prod) continue;
       const cat = PRODUCER_COMMERCE_CATEGORY[prod.assetName];
       if (!cat) continue;
+      if (prod.assetName === 'building-port') {
+        portConnected = true;
+      }
       suppliedProducerKeys.push(pKey);
+      const isAdj = axialDistance({ q: prod.q, r: prod.r }, { q: m.q, r: m.r }) === 1;
+      const route = marketRoutes[pKey];
+      if (!isAdj && route) {
+        connectedViaRoadKeys.push(pKey);
+        roadRoutesByProducerKey[pKey] = route;
+      }
+      if (route && route.minRoadLevel > bestRouteRoadLevel) {
+        bestRouteRoadLevel = route.minRoadLevel;
+      }
+      if ((prod.surplusBonusPct ?? 0) > 0) {
+        surplusWeightedSum += prod.surplusBonusPct ?? 0;
+        surplusCount += 1;
+      }
+
+      const routeFactor = !isAdj && route ? route.routeEfficiencyFactor : 1.0;
       const countSoFar = seenByCat.get(cat) ?? 0;
       const weight = countSoFar === 0 ? 1.0 : config.commerce.duplicateProductWeight;
-      effectiveVolume += amount * weight;
+      effectiveVolume += amount * weight * routeFactor;
       seenByCat.set(cat, countSoFar + 1);
     }
 
@@ -2481,28 +2600,78 @@ export function solveLocalCommerceChain(params: {
       .filter(([, amount]) => amount > 0)
       .map(([k]) => k)
       .sort();
+    for (const dKey of demandProviderKeys) {
+      const h = housingDemandByKey[dKey];
+      if (!h) continue;
+      const isAdj = axialDistance({ q: h.q, r: h.r }, { q: m.q, r: m.r }) === 1;
+      const route = marketRoutes[dKey];
+      if (!isAdj && route) {
+        connectedViaRoadKeys.push(dKey);
+        roadRoutesByProducerKey[dKey] = route;
+      }
+    }
+
+    // Also inspect direct adjacent or road-linked Ports even if port is under-allocated in pool
+    for (const [pKey, prod] of Object.entries(activeProducersByKey)) {
+      if (prod.assetName !== 'building-port' || !prod.isActive) continue;
+      const isAdj = axialDistance({ q: prod.q, r: prod.r }, { q: m.q, r: m.r }) === 1;
+      if (isAdj || marketRoutes[pKey]) {
+        portConnected = true;
+        break;
+      }
+    }
 
     const distinctProductTypes = Array.from(seenByCat.keys()).sort();
     varietyTotal += distinctProductTypes.length;
 
+    const exchangeVarietyExtra = mods.has('market_exchange') ? 0.04 : 0;
     const varietyMultiplier =
       distinctProductTypes.length > 1
         ? 1 +
           Math.min(
-            config.commerce.varietyMaxBonus,
-            (distinctProductTypes.length - 1) * config.commerce.varietyBonusPerExtraType
+            config.commerce.varietyMaxBonus + (mods.has('market_exchange') ? 0.12 : 0),
+            (distinctProductTypes.length - 1) *
+              (config.commerce.varietyBonusPerExtraType + exchangeVarietyExtra)
           )
         : 1.0;
 
     // Demand factor ensures Villages/housing drive commerce, while still valuing supply even if small
     const demandMultiplier =
       allocatedDemandUnits > 0
-        ? Math.min(1.5, 0.75 + allocatedDemandUnits * 0.35)
+        ? Math.min(1.58, 0.75 + allocatedDemandUnits * 0.35)
         : 0.65;
 
+    const clampedBestRoad = Math.max(0, Math.min(5, bestRouteRoadLevel)) as 0 | RoadLevel;
+    const baseRoadFlowPct =
+      clampedBestRoad > 0 && (connectedViaRoadKeys.length > 0 || (m.roadLevel ?? 0) > 0)
+        ? ROAD_CATALOG[clampedBestRoad].marketFlowBonusPct
+        : 0;
+    const hubModuleRoadPct = mods.has('market_trade_center') ? 14 : 0;
+    const warehouseSurplusExtraPct = mods.has('market_warehouse') && surplusCount > 0 ? 8 : 0;
+    const totalRoadFlowPct = baseRoadFlowPct + (connectedViaRoadKeys.length > 0 ? hubModuleRoadPct : 0);
+    const portSynergyMult = portConnected ? (mods.has('market_trade_center') ? 1.28 : 1.2) : 1.0;
+    const stallVolumeMult = mods.has('market_expanded_stalls') ? 1.12 : 1.0;
+    const avgSurplusBonusPct =
+      surplusCount > 0 ? Math.round(surplusWeightedSum / surplusCount) + warehouseSurplusExtraPct : 0;
+
     const rawCommercialBonus =
-      effectiveVolume * config.commerce.producerTradeValue * varietyMultiplier * demandMultiplier;
-    const cappedBonus = Math.min(config.commerce.maxCommercialGoldBonus, rawCommercialBonus);
+      effectiveVolume *
+      config.commerce.producerTradeValue *
+      varietyMultiplier *
+      demandMultiplier *
+      stallVolumeMult *
+      portSynergyMult *
+      (1 + totalRoadFlowPct / 100);
+    const varietyCapFactor =
+      distinctProductTypes.length > 1
+        ? 1 + (distinctProductTypes.length - 1) * 0.18
+        : 0.82;
+    const dynamicBonusCap =
+      config.commerce.maxCommercialGoldBonus * varietyCapFactor +
+      (connectedViaRoadKeys.length > 0 ? 16 : 0) +
+      (portConnected ? 12 : 0) +
+      (mods.has('market_trade_center') ? 14 : 0);
+    const cappedBonus = Math.min(dynamicBonusCap, rawCommercialBonus);
 
     const commercialGold =
       m.workerRatio > 0
@@ -2514,6 +2683,12 @@ export function solveLocalCommerceChain(params: {
       ...(dAlloc?.sharedWithConsumerKeys ?? []),
     ]);
 
+    const moduleNoteParts: string[] = [];
+    if (mods.has('market_warehouse')) moduleNoteParts.push('Armazém (+escoamento)');
+    if (mods.has('market_expanded_stalls')) moduleNoteParts.push('Bancas (+giro)');
+    if (mods.has('market_exchange')) moduleNoteParts.push('Câmbio (+câmbio/variedade)');
+    if (mods.has('market_trade_center')) moduleNoteParts.push('Centro Comercial (+rotas)');
+
     marketsByKey[m.key] = {
       marketKey: m.key,
       allocatedSupplyUnits: roundPoolValue(allocatedSupplyUnits),
@@ -2524,6 +2699,14 @@ export function solveLocalCommerceChain(params: {
       sharedWithMarketKeys: Array.from(peers).sort(),
       suppliedProducerKeys: suppliedProducerKeys.sort(),
       demandProviderKeys,
+      connectedViaRoadKeys: Array.from(new Set(connectedViaRoadKeys)).sort(),
+      roadRoutesByProducerKey,
+      portConnected,
+      bestRoadLevel: clampedBestRoad,
+      roadFlowBonusPct: totalRoadFlowPct,
+      surplusBonusPct: avgSurplusBonusPct,
+      moduleCommerceNotePt:
+        moduleNoteParts.length > 0 ? moduleNoteParts.join(' · ') : null,
     };
   }
 
@@ -2535,4 +2718,5 @@ export function solveLocalCommerceChain(params: {
       markets.length > 0 ? roundPoolValue(varietyTotal / markets.length) : 0,
   };
 }
+
 

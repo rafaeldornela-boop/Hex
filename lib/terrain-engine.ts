@@ -595,3 +595,113 @@ export function getStrategicRegionInfo(
   }
 }
 
+export interface TownhallTerrainComposition {
+  baseAssetName: 'grass' | 'dirt' | 'grass-hill' | 'stone-hill';
+  isHill: boolean;
+  plateauClampYLocal: number;
+  terraceTopYLocal: number;
+  terraceBottomYLocal: number;
+  terraceRadiusTopLocal: number;
+  terraceRadiusBottomLocal: number;
+  terraceSideColorHex: number;
+  terraceTopColorHex: number;
+  terraceRimColorHex: number;
+}
+
+/**
+ * Resolves the terrain composition underneath a Prefeitura (`building-townhall`)
+ * so its base tile identity (`grass`, `dirt`, `grass-hill`, `stone-hill`) is preserved
+ * and topped with an elevated, wide flat-topped terrain terrace that cleanly supports
+ * `unit-house`/`unit-mansion`, tier upgrades, and all 6 civic modules without modifying GLB models.
+ */
+export function resolveTownhallTerrainComposition(
+  tile: Pick<PlacedHex, 'q' | 'r' | 'terrainType' | 'structureIndex' | 'meta'> | null | undefined,
+  assets?: HexAssetEntry[]
+): TownhallTerrainComposition {
+  const savedBase = tile?.meta?.baseTerrainAsset;
+  const currentAsset =
+    tile && assets && typeof tile.structureIndex === 'number'
+      ? assets[tile.structureIndex]?.name
+      : undefined;
+
+  let baseAssetName: TownhallTerrainComposition['baseAssetName'] = 'grass';
+  if (
+    savedBase === 'grass-hill' ||
+    savedBase === 'stone-hill' ||
+    savedBase === 'dirt' ||
+    savedBase === 'grass'
+  ) {
+    baseAssetName = savedBase;
+  } else if (
+    currentAsset === 'grass-hill' ||
+    currentAsset === 'stone-hill' ||
+    currentAsset === 'dirt' ||
+    currentAsset === 'grass'
+  ) {
+    baseAssetName = currentAsset;
+  } else if (tile?.terrainType === 'fertile') {
+    baseAssetName = 'dirt';
+  } else if (tile?.terrainType === 'mountain') {
+    baseAssetName = 'stone-hill';
+  }
+
+  if (baseAssetName === 'grass-hill') {
+    return {
+      baseAssetName,
+      isHill: true,
+      plateauClampYLocal: 0.48,
+      terraceTopYLocal: 0.52,
+      terraceBottomYLocal: 0.28,
+      terraceRadiusTopLocal: 0.47,
+      terraceRadiusBottomLocal: 0.525,
+      terraceSideColorHex: 0x6f5a44,
+      terraceTopColorHex: 0x85a85c,
+      terraceRimColorHex: 0xb9ae97,
+    };
+  }
+
+  if (baseAssetName === 'stone-hill') {
+    return {
+      baseAssetName,
+      isHill: true,
+      plateauClampYLocal: 0.42,
+      terraceTopYLocal: 0.46,
+      terraceBottomYLocal: 0.24,
+      terraceRadiusTopLocal: 0.47,
+      terraceRadiusBottomLocal: 0.525,
+      terraceSideColorHex: 0x737371,
+      terraceTopColorHex: 0x9ca494,
+      terraceRimColorHex: 0xc8c2b4,
+    };
+  }
+
+  if (baseAssetName === 'dirt') {
+    return {
+      baseAssetName,
+      isHill: false,
+      plateauClampYLocal: 0.2,
+      terraceTopYLocal: 0.35,
+      terraceBottomYLocal: 0.185,
+      terraceRadiusTopLocal: 0.47,
+      terraceRadiusBottomLocal: 0.525,
+      terraceSideColorHex: 0x755941,
+      terraceTopColorHex: 0xa27e54,
+      terraceRimColorHex: 0xc9bc9f,
+    };
+  }
+
+  return {
+    baseAssetName: 'grass',
+    isHill: false,
+    plateauClampYLocal: 0.2,
+    terraceTopYLocal: 0.35,
+    terraceBottomYLocal: 0.185,
+    terraceRadiusTopLocal: 0.47,
+    terraceRadiusBottomLocal: 0.525,
+    terraceSideColorHex: 0x6e5b46,
+    terraceTopColorHex: 0x7ea155,
+    terraceRimColorHex: 0xc4b89c,
+  };
+}
+
+

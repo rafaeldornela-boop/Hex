@@ -100,12 +100,20 @@ export interface MarketInspectionDetails {
     key: string;
     labelPt: string;
     categoryPt: string;
+    viaRoad?: boolean;
+    hops?: number;
   }>;
   distinctProductsPt: string[];
   varietyMultiplierPct: number;
   varietyBonusPt: string;
   sharedWithMarketsCount: number;
   sharedDemandNotePt: string | null;
+  roadConnectedProducersCount?: number;
+  portConnected?: boolean;
+  roadFlowBonusPct?: number;
+  surplusBonusPct?: number;
+  routeSummaryPt?: string | null;
+  moduleCommerceNotePt?: string | null;
 }
 
 export interface BuildingOperationReport {
@@ -968,6 +976,8 @@ export function computeTurnEconomyBreakdown(params: {
       cityCenters,
       roads,
       connectivity: roadConnectivity,
+      worldState,
+      assets,
     });
 
     const regBonus = regionalSummary.hexBonusesByKey[key];
@@ -1769,22 +1779,49 @@ export function computeTurnEconomyBreakdown(params: {
     }
   }
 
-  // 5c. Resolve local Commerce chain for Markets (never produces resources, shares demand & values variety)
+  // 5c. Resolve local Commerce chain for Markets (adjacent + road-linked producers, surplus, Ports & Modules)
   const marketInputs: Array<{
     key: string;
     q: number;
     r: number;
     capacityWeight: number;
     workerRatio: number;
+    roadLevel?: number;
+    installedModules?: string[];
   }> = [];
   const activeProducersByKey: Record<
     string,
-    { assetName: string; q: number; r: number; isActive: boolean }
+    {
+      assetName: string;
+      q: number;
+      r: number;
+      isActive: boolean;
+      outputUnits?: number;
+      surplusBonusPct?: number;
+    }
   > = {};
   const housingDemandByKey: Record<
     string,
     { assetName: string; q: number; r: number; weight: number }
   > = {};
+
+  const computeProducerSurplusPct = (actualProduction: BuildingProduction): number => {
+    let bestPct = 0;
+    const checks: Array<{ prod: number; stock: number; threshold: number }> = [
+      { prod: actualProduction.food, stock: resources.food ?? 0, threshold: 45 },
+      { prod: actualProduction.wood, stock: resources.wood ?? 0, threshold: 45 },
+      { prod: actualProduction.stone, stock: resources.stone ?? 0, threshold: 40 },
+      { prod: actualProduction.ore, stock: resources.ore ?? 0, threshold: 25 },
+      { prod: actualProduction.metal, stock: resources.metal ?? 0, threshold: 12 },
+    ];
+    for (const c of checks) {
+      if (c.prod <= 0) continue;
+      if (c.stock >= c.threshold * 2) bestPct = Math.max(bestPct, 24);
+      else if (c.stock >= c.threshold) bestPct = Math.max(bestPct, 12);
+      else if (c.prod >= 6) bestPct = Math.max(bestPct, 6);
+    }
+    return bestPct;
+  };
 
   for (const po of pendingOutputs) {
     const { item, actualProduction } = po;
@@ -1795,22 +1832,32 @@ export function computeTurnEconomyBreakdown(params: {
         r: item.tile.r,
         capacityWeight: item.level,
         workerRatio: po.workerRatio,
+        roadLevel: item.roadLevel,
+        installedModules: item.installedModules,
       });
     } else {
+      const physicalOutput =
+        actualProduction.food +
+        actualProduction.wood +
+        actualProduction.stone +
+        actualProduction.ore +
+        actualProduction.metal;
+      const millGrain =
+        item.assetName === 'building-farm'
+          ? grainChain.grainConsumedByFarmKey[item.key] ?? 0
+          : 0;
+      const totalOutputUnits = physicalOutput + actualProduction.gold * 0.4 + millGrain;
       const hasOutput =
-        actualProduction.food > 0 ||
-        actualProduction.wood > 0 ||
-        actualProduction.stone > 0 ||
-        actualProduction.ore > 0 ||
-        actualProduction.metal > 0 ||
+        physicalOutput > 0 ||
         actualProduction.gold > 0 ||
-        (item.assetName === 'building-farm' &&
-          (grainChain.grainConsumedByFarmKey[item.key] ?? 0) > 0);
+        millGrain > 0;
       activeProducersByKey[item.key] = {
         assetName: item.assetName,
         q: item.tile.q,
         r: item.tile.r,
         isActive: hasOutput,
+        outputUnits: totalOutputUnits,
+        surplusBonusPct: computeProducerSurplusPct(actualProduction),
       };
     }
 
@@ -1850,6 +1897,11 @@ export function computeTurnEconomyBreakdown(params: {
     markets: marketInputs,
     activeProducersByKey,
     housingDemandByKey,
+    roads,
+    cityCenters: activeCities.map((c) => ({ center: c.center, level: c.level })),
+    assets,
+    underConstructionKeys,
+    owner,
   });
 
   for (const po of pendingOutputs) {
@@ -2254,17 +2306,27 @@ export function computeTurnEconomyBreakdown(params: {
     } else if (item.assetName === 'building-market') {
       const mRep = commerceChain.marketsByKey[item.key];
       if (mRep) {
-        const producersList: Array<{ key: string; labelPt: string; categoryPt: string }> = [];
+        const roadConnectedSet = new Set(mRep.connectedViaRoadKeys ?? []);
+        const producersList: Array<{
+          key: string;
+          labelPt: string;
+          categoryPt: string;
+          viaRoad?: boolean;
+          hops?: number;
+        }> = [];
         for (const pKey of mRep.suppliedProducerKeys) {
           positiveSet.add(pKey);
           const pItem = completedBuildings.find((cb) => cb.key === pKey);
           if (pItem) {
             const cat = PRODUCER_COMMERCE_CATEGORY[pItem.assetName];
             const catPt = cat ? COMMERCE_CATEGORY_LABELS_PT[cat] : 'Produto';
+            const route = mRep.roadRoutesByProducerKey?.[pKey];
             producersList.push({
               key: pKey,
               labelPt: pItem.stats.labelPt,
               categoryPt: catPt,
+              viaRoad: roadConnectedSet.has(pKey),
+              hops: route?.hops,
             });
           }
         }
@@ -2293,7 +2355,7 @@ export function computeTurnEconomyBreakdown(params: {
             ? `${distinctProductsPt.length} produtos distintos (+${varietyMultiplierPct}% eficiência)`
             : distinctProductsPt.length === 1
               ? '1 produto (adicione produtores diferentes para bônus)'
-              : 'Sem produtores adjacentes ativos';
+              : 'Sem produtores próximos ou em rota';
         const sharedWithMarketsCount = mRep.sharedWithMarketKeys.length;
         const sharedDemandNotePt =
           sharedWithMarketsCount > 0
@@ -2302,14 +2364,47 @@ export function computeTurnEconomyBreakdown(params: {
         if (varietyMultiplierPct > 0) {
           bonusSummaryPt.push(`Variedade local (+${varietyMultiplierPct}%)`);
         }
+        const roadConnectedProducersCount = producersList.filter((p) => p.viaRoad).length;
+        const roadFlowBonusPct = mRep.roadFlowBonusPct ?? 0;
+        if (roadConnectedProducersCount > 0) {
+          bonusSummaryPt.push(
+            `${roadConnectedProducersCount} rota(s) por estrada${
+              roadFlowBonusPct > 0 ? ` (+${roadFlowBonusPct}%)` : ''
+            }`
+          );
+        } else if (roadFlowBonusPct > 0) {
+          bonusSummaryPt.push(`Escoamento viário (+${roadFlowBonusPct}%)`);
+        }
+        if (mRep.portConnected) {
+          bonusSummaryPt.push('Integração Portuária (+20% comércio)');
+        }
+        if ((mRep.surplusBonusPct ?? 0) > 0) {
+          bonusSummaryPt.push(`Fluxo de excedentes (+${mRep.surplusBonusPct}%)`);
+        }
         if (sharedDemandNotePt) {
           penaltySummaryPt.push(sharedDemandNotePt);
         }
+
+        const routeParts: string[] = [];
+        if (roadConnectedProducersCount > 0) {
+          routeParts.push(`${roadConnectedProducersCount} por estrada`);
+        }
+        if (mRep.portConnected) {
+          routeParts.push('ligado ao Porto');
+        }
+        if ((mRep.bestRoadLevel ?? 0) > 0) {
+          routeParts.push(`Via Nv.${mRep.bestRoadLevel}`);
+        }
+        const routeSummaryPt =
+          routeParts.length > 0 ? routeParts.join(' · ') : null;
+
         capacitySummaryPt = `Volume local: ${mRep.allocatedSupplyUnits} · Demanda: ${mRep.allocatedDemandUnits}`;
         resourceOriginPt =
           producersList.length > 0
-            ? `Abastecido por: ${producersList.map((p) => p.labelPt).join(', ')}`
-            : 'Comércio local sem produtores adjacentes';
+            ? `Abastecido por: ${producersList
+                .map((p) => (p.viaRoad ? `${p.labelPt} (rota)` : p.labelPt))
+                .join(', ')}`
+            : 'Comércio local sem produtores conectados';
         marketDetails = {
           producers: producersList,
           distinctProductsPt,
@@ -2317,6 +2412,12 @@ export function computeTurnEconomyBreakdown(params: {
           varietyBonusPt,
           sharedWithMarketsCount,
           sharedDemandNotePt,
+          roadConnectedProducersCount,
+          portConnected: Boolean(mRep.portConnected),
+          roadFlowBonusPct,
+          surplusBonusPct: mRep.surplusBonusPct ?? 0,
+          routeSummaryPt,
+          moduleCommerceNotePt: mRep.moduleCommerceNotePt ?? null,
         };
       }
     } else if (

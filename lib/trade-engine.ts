@@ -97,16 +97,26 @@ export function computeMarketSummary(params: {
     6,
     Math.round(Math.max(0, averageVarietyCount - 1) * 2)
   );
+  const marketReports = Object.values(economy.commerceChain?.marketsByKey ?? {});
+  const roadLinkedMarketsCount = marketReports.filter(
+    (m) => (m.connectedViaRoadKeys?.length ?? 0) > 0
+  ).length;
+  const portSyncedMarketsCount = marketReports.filter((m) => m.portConnected).length;
+  const commerceFlowBonusPct = Math.min(
+    8,
+    roadLinkedMarketsCount * 2 + portSyncedMarketsCount * 3
+  );
 
-  // Trade bonus lowers buy prices and raises sell prices cleanly (up to +48%)
+  // Trade bonus lowers buy prices and raises sell prices cleanly (up to +52%)
   const bonusPct = Math.min(
-    48,
+    52,
     marketCount * 6 +
       (hasTradeTech ? 10 : 0) +
       Math.round(techTradeMods.tradeFeeReduction * 40) +
       activePacts * 5 +
       roadNetworkBonusPct +
-      localVarietyBonusPct
+      localVarietyBonusPct +
+      commerceFlowBonusPct
   );
   const buyDiscount = 1 - bonusPct / 150;
   const sellBonus = 1 + bonusPct / 100;

@@ -1103,7 +1103,13 @@ export function isPointInsideLocalHex(
 
 export function getBuildingBaseSurfaceY(assetName: string): number {
   if (assetName === 'dirt-lumber') return 0.1;
-  if (assetName === 'unit-mansion' || assetName === 'unit-wall-tower') return 0.0;
+  if (
+    assetName === 'building-townhall' ||
+    assetName === 'unit-mansion' ||
+    assetName === 'unit-wall-tower'
+  ) {
+    return 0.0;
+  }
   if (assetName === 'building-cabin' || assetName === 'building-wizard-tower') return 0.27;
   return 0.2;
 }

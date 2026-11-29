@@ -38,6 +38,7 @@ export interface TileDomainMetadata {
   localPopulation?: number;
   discovered?: boolean;
   modules?: string[];
+  baseTerrainAsset?: string;
 }
 
 export interface FutureEconomySnapshot {

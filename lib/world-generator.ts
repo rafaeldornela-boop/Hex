@@ -730,6 +730,11 @@ export function generateProceduralKingdomWorld(
         centerTile.terrainType === 'water' || centerTile.terrainType === 'mountain'
           ? 'plains'
           : centerTile.terrainType ?? 'plains';
+      const origAssetName = assets[centerTile.structureIndex]?.name;
+      const baseTerrainAsset =
+        origAssetName === 'grass-hill' || origAssetName === 'grass' || origAssetName === 'dirt'
+          ? origAssetName
+          : TERRAIN_METADATA[centerTerrain].defaultAssetName;
       const centerRes = getResourceForTerrain(centerTerrain);
       hexes[centerKey] = {
         ...centerTile,
@@ -740,6 +745,10 @@ export function generateProceduralKingdomWorld(
         resourceType: centerRes.resourceType,
         resourceAmount: centerRes.resourceAmount,
         rareFeature: undefined,
+        meta: {
+          ...(centerTile.meta ?? {}),
+          baseTerrainAsset,
+        },
       };
       placedCoords.push(hubCenter);
     }

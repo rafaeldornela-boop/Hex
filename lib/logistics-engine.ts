@@ -1,6 +1,8 @@
-import { hexKey, type AxialCoord } from './hex-engine';
+import type { HexAssetEntry } from './godot-docs';
+import { hexKey, type AxialCoord, type HexWorldState } from './hex-engine';
 import {
   ROAD_CATALOG,
+  computeRoadTerrainPenaltyPct,
   type RoadConnectivitySummary,
   type RoadLevel,
   type RoadMap,
@@ -28,8 +30,10 @@ export function computeBuildingLogistics(params: {
   cityCenters: AxialCoord[];
   roads?: RoadMap;
   connectivity?: RoadConnectivitySummary;
+  worldState?: HexWorldState;
+  assets?: HexAssetEntry[];
 }): BuildingLogisticsReport {
-  const { q, r, cityCenters, roads = {}, connectivity } = params;
+  const { q, r, cityCenters, roads = {}, connectivity, worldState, assets } = params;
   const key = hexKey(q, r);
   const roadTile = roads[key];
   const hasRoad = Boolean(roadTile);
@@ -92,7 +96,7 @@ export function computeBuildingLogistics(params: {
     if (hasRoad && effectiveRoadLevel > 0) {
       const roadDef = ROAD_CATALOG[effectiveRoadLevel as RoadLevel];
       const networkExtra = connectedCityCount >= 2 ? 0.04 : 0;
-      factor = 1.0 + Math.min(0.22, roadDef.logisticsBonusPct / 100 + networkExtra);
+      factor = 1.0 + Math.min(0.26, roadDef.logisticsBonusPct / 100 + networkExtra);
       status = effectiveRoadLevel >= 3 || connectedCityCount >= 2 ? 'optimal' : 'connected';
       labelPt = status === 'optimal' ? 'Logística Ótima' : 'Conectado';
       notesPt.push(`${roadDef.namePt} (+${Math.round((factor - 1) * 100)}%)`);
@@ -104,7 +108,7 @@ export function computeBuildingLogistics(params: {
   } else if (connectedToCity && effectiveRoadLevel > 0) {
     const roadDef = ROAD_CATALOG[effectiveRoadLevel as RoadLevel];
     const networkExtra = connectedCityCount >= 2 ? 0.05 : 0;
-    factor = 1.0 + Math.min(0.24, roadDef.logisticsBonusPct / 100 + networkExtra);
+    factor = 1.0 + Math.min(0.28, roadDef.logisticsBonusPct / 100 + networkExtra);
     status = effectiveRoadLevel >= 3 || connectedCityCount >= 2 ? 'optimal' : 'connected';
     labelPt = status === 'optimal' ? 'Rota Eficiente' : 'Ligado à Cidade';
     notesPt.push(
@@ -134,6 +138,27 @@ export function computeBuildingLogistics(params: {
     notesPt.push(
       `Distante sem estrada (-${Math.round((1 - factor) * 100)}%)`
     );
+  }
+
+  // Terrain traversal friction on rough tiles (forest/hill/mountain), progressively mitigated by road Lv 1-5
+  if (worldState) {
+    const tile = worldState.hexes[key];
+    const rawTerrainPenaltyPct = computeRoadTerrainPenaltyPct(tile, assets);
+    if (rawTerrainPenaltyPct > 0 && distToCity > 0) {
+      const roadMitigation =
+        effectiveRoadLevel > 0
+          ? ROAD_CATALOG[effectiveRoadLevel as RoadLevel].terrainPenaltyReduction
+          : adjacentRoadLevel > 0
+            ? ROAD_CATALOG[adjacentRoadLevel as RoadLevel].terrainPenaltyReduction * 0.45
+            : 0;
+      const netTerrainPenaltyPct = Math.round(rawTerrainPenaltyPct * (1 - roadMitigation));
+      if (netTerrainPenaltyPct > 0) {
+        factor = Math.max(0.65, factor * (1 - netTerrainPenaltyPct / 100));
+        notesPt.push(`Terreno difícil (-${netTerrainPenaltyPct}%)`);
+      } else if (effectiveRoadLevel >= 3) {
+        notesPt.push(`${ROAD_CATALOG[effectiveRoadLevel as RoadLevel].namePt} vence terreno`);
+      }
+    }
   }
 
   return {

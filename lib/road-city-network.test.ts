@@ -271,3 +271,202 @@ test('multi-city founding, city-to-city road network, trade gold, districts, log
   assert.equal(loaded.cities[1].name, state.cities[1].name);
   assert.ok(axialDistance(loaded.cities[0].center, loaded.cities[1].center) >= 3);
 });
+
+test('all 64 road bitmasks resolve to exact path-*.glb geometry exits and bridges align across water', async () => {
+  const {
+    AXIAL_STEPS,
+    ROAD_CATALOG,
+    ROAD_PIECE_ASSETS,
+    computeRoadTerrainPenaltyPct,
+    findRoadCommerceRoutes,
+    resolveBridgeOrientationFromMask,
+    resolveRoadPieceForMask,
+  } = await import('./road-engine');
+
+  const LOCAL_EXITS_BY_ASSET: Record<string, readonly number[]> = {
+    'path-end': [180],
+    'path-corner-sharp': [180, 240],
+    'path-corner': [180, 300],
+    'path-straight': [0, 180],
+    'path-intersectionA': [180, 240, 300],
+    'path-intersectionB': [0, 180, 300],
+    'path-intersectionC': [0, 60, 180],
+    'path-intersectionF': [60, 180, 300],
+    'path-intersectionD': [0, 60, 180, 300],
+    'path-intersectionE': [0, 60, 180, 240],
+    'path-intersectionH': [0, 180, 240, 300],
+    'path-intersectionG': [0, 60, 180, 240, 300],
+    'path-crossing': [0, 60, 120, 180, 240, 300],
+  };
+
+  assert.equal(ROAD_PIECE_ASSETS.length, 13);
+
+  const mask0 = resolveRoadPieceForMask(0);
+  assert.equal(mask0.isIsolatedPad, true);
+  assert.ok(ROAD_PIECE_ASSETS.includes(mask0.assetName));
+
+  for (let mask = 1; mask < 64; mask++) {
+    const resolved = resolveRoadPieceForMask(mask);
+    assert.equal(resolved.isIsolatedPad, false);
+    assert.ok(ROAD_PIECE_ASSETS.includes(resolved.assetName));
+    const localExits = LOCAL_EXITS_BY_ASSET[resolved.assetName];
+    assert.ok(localExits, `Missing local exits for ${resolved.assetName}`);
+
+    let reconstructedMask = 0;
+    for (const localDeg of localExits) {
+      const worldDeg = (((localDeg - resolved.rotationDeg) % 360) + 360) % 360;
+      const dirIdx = Math.round((worldDeg - 30) / 60) % 6;
+      reconstructedMask |= 1 << dirIdx;
+    }
+    assert.equal(
+      reconstructedMask,
+      mask,
+      `Mask ${mask} resolved to ${resolved.assetName}@${resolved.rotationDeg}° -> reconstructed ${reconstructedMask}`
+    );
+  }
+
+  // Verify AXIAL_STEPS order stays 6 distinct neighbors
+  assert.equal(AXIAL_STEPS.length, 6);
+
+  // Bridge alignment along opposite pairs
+  assert.equal(resolveBridgeOrientationFromMask((1 << 1) | (1 << 4)), 90);
+  assert.equal(resolveBridgeOrientationFromMask((1 << 0) | (1 << 3)), 150);
+  assert.equal(resolveBridgeOrientationFromMask((1 << 2) | (1 << 5)), 30);
+
+  // Rough terrain logistics penalty & Lv 1->5 progressive mitigation
+  let state = createStarterKingdomState(HEX_ASSETS, 888999);
+  state = {
+    ...state,
+    worldState: { ...state.worldState, cash: 5000 },
+    resources: { wood: 300, stone: 300, food: 300, ore: 150, metal: 150, science: 0 },
+    research: {
+      unlocked: ['agriculture', 'mining', 'construction', 'trade', 'engineering'],
+      activeTechId: null,
+      progressScience: 0,
+    },
+  };
+  const mountainCoord = { q: 0, r: 2 };
+  const mKey = hexKey(mountainCoord.q, mountainCoord.r);
+  state = {
+    ...state,
+    worldState: {
+      ...state.worldState,
+      hexes: {
+        ...state.worldState.hexes,
+        [mKey]: {
+          ...state.worldState.hexes[mKey],
+          owner: 'player',
+          terrainType: 'mountain',
+          structureIndex: idxOf('stone-mountain'),
+        },
+      },
+    },
+  };
+
+  assert.equal(computeRoadTerrainPenaltyPct(state.worldState.hexes[mKey], HEX_ASSETS), 16);
+  const logNoRoad = computeBuildingLogistics({
+    q: mountainCoord.q,
+    r: mountainCoord.r,
+    cityCenters: state.cities.map((c) => c.center),
+    roads: state.roads,
+    worldState: state.worldState,
+    assets: HEX_ASSETS,
+  });
+
+  // Connect (0,0) -> (0,1) -> (0,2) with roads Lv1..Lv5
+  let prevEff = logNoRoad.efficiencyPct;
+  for (const coord of [{ q: 0, r: 0 }, { q: 0, r: 1 }, mountainCoord]) {
+    state = buildOrUpgradeRoadInKingdom(state, coord.q, coord.r, HEX_ASSETS).nextState;
+  }
+  const logLv1 = computeBuildingLogistics({
+    q: mountainCoord.q,
+    r: mountainCoord.r,
+    cityCenters: state.cities.map((c) => c.center),
+    roads: state.roads,
+    worldState: state.worldState,
+    assets: HEX_ASSETS,
+  });
+  assert.ok(logLv1.efficiencyPct > prevEff, 'Lv1 Trilha should reduce rough terrain isolation');
+  prevEff = logLv1.efficiencyPct;
+
+  // Upgrade corridor up to Lv5
+  for (let lv = 2; lv <= 5; lv++) {
+    for (const coord of [{ q: 0, r: 0 }, { q: 0, r: 1 }, mountainCoord]) {
+      state = buildOrUpgradeRoadInKingdom(state, coord.q, coord.r, HEX_ASSETS).nextState;
+    }
+  }
+  const logLv5 = computeBuildingLogistics({
+    q: mountainCoord.q,
+    r: mountainCoord.r,
+    cityCenters: state.cities.map((c) => c.center),
+    roads: state.roads,
+    worldState: state.worldState,
+    assets: HEX_ASSETS,
+  });
+  assert.ok(logLv5.efficiencyPct > prevEff, 'Lv5 Via Comercial should eliminate rough terrain friction');
+  assert.ok(ROAD_CATALOG[5].commerceRangeHops > ROAD_CATALOG[1].commerceRangeHops);
+
+  // Test findRoadCommerceRoutes bottleneck vs full Lv5 and hop limit
+  const origin = { q: 0, r: 0 };
+  const target3 = hexKey(0, 3);
+  const routesWorld = {
+    ...state.worldState,
+    hexes: {
+      ...state.worldState.hexes,
+      '0,3': {
+        q: 0,
+        r: 3,
+        orientation: 90,
+        structureIndex: idxOf('building-farm'),
+        owner: 'player',
+        terrainType: 'fertile' as const,
+        resourceType: 'food' as const,
+        resourceAmount: 10,
+      },
+    },
+  };
+  // Put Lv1 bottleneck at (0,1) -> max range is 2 hops so target at dist 3 is unreachable
+  const bottleneckRoads = {
+    '0,0': { q: 0, r: 0, level: 5 as const, owner: 'player' as const },
+    '0,1': { q: 0, r: 1, level: 1 as const, owner: 'player' as const },
+    '0,2': { q: 0, r: 2, level: 5 as const, owner: 'player' as const },
+    '0,3': { q: 0, r: 3, level: 5 as const, owner: 'player' as const },
+  };
+  const blockedByLv1 = findRoadCommerceRoutes({
+    worldState: routesWorld,
+    roads: bottleneckRoads,
+    originCoord: origin,
+    targetKeys: new Set([target3]),
+    assets: HEX_ASSETS,
+  });
+  assert.equal(blockedByLv1[target3], undefined, 'Lv1 bottleneck (range 2) cannot carry 3-hop route');
+
+  // Upgrade bottleneck to Lv2 (range 3) -> reaches 3-hop target, and Lv5 achieves higher routeEfficiencyFactor
+  const lv2Roads = {
+    ...bottleneckRoads,
+    '0,1': { q: 0, r: 1, level: 2 as const, owner: 'player' as const },
+  };
+  const lv5Roads = {
+    ...bottleneckRoads,
+    '0,1': { q: 0, r: 1, level: 5 as const, owner: 'player' as const },
+  };
+  const routeLv2 = findRoadCommerceRoutes({
+    worldState: routesWorld,
+    roads: lv2Roads,
+    originCoord: origin,
+    targetKeys: new Set([target3]),
+    assets: HEX_ASSETS,
+  })[target3];
+  const routeLv5 = findRoadCommerceRoutes({
+    worldState: routesWorld,
+    roads: lv5Roads,
+    originCoord: origin,
+    targetKeys: new Set([target3]),
+    assets: HEX_ASSETS,
+  })[target3];
+  assert.ok(routeLv2);
+  assert.ok(routeLv5);
+  assert.equal(routeLv2.minRoadLevel, 2);
+  assert.equal(routeLv5.minRoadLevel, 5);
+  assert.ok(routeLv5.routeEfficiencyFactor > routeLv2.routeEfficiencyFactor);
+});

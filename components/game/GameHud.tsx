@@ -318,6 +318,16 @@ function BuildingChainInspector({
           {report.marketDetails.distinctProductsPt.length === 0 && (
             <p className="text-[#6e604a]">{report.marketDetails.varietyBonusPt}</p>
           )}
+          {report.marketDetails.routeSummaryPt && (
+            <p className="text-sky-900 font-semibold leading-snug">
+              Fluxo viário: {report.marketDetails.routeSummaryPt}
+            </p>
+          )}
+          {report.marketDetails.moduleCommerceNotePt && (
+            <p className="text-[#5c5140] leading-snug">
+              Módulos: {report.marketDetails.moduleCommerceNotePt}
+            </p>
+          )}
           {report.marketDetails.sharedDemandNotePt && (
             <p className="text-amber-800 font-semibold leading-snug">
               {report.marketDetails.sharedDemandNotePt}

@@ -33,11 +33,17 @@ import {
 import {
   getHexTerrainAndResource,
   getStrategicRegionInfo,
+  resolveTownhallTerrainComposition,
 } from '@/lib/terrain-engine';
 import { isBuildingAllowedOnTerrain } from '@/lib/build-rules';
 import type { UnitEntity } from '@/lib/military-engine';
 import {
+  AXIAL_STEPS,
   ROAD_CATALOG,
+  ROAD_PIECE_ASSETS,
+  computeRoadTerrainPenaltyPct,
+  resolveBridgeOrientationFromMask,
+  resolveRoadPieceForMask,
   type RoadConnectivitySummary,
   type RoadLevel,
   type RoadMap,
@@ -128,6 +134,18 @@ const CAMERA_MAX_DIST = 72;
 const CAMERA_PAN_BOUND_X = 31;
 const CAMERA_PAN_BOUND_Z = 35;
 const TILE_SURFACE_Y = 0.2 * HEX_WORLD_SCALE;
+
+function getTileSurfaceYWorld(tile: PlacedHex | null | undefined): number {
+  if (!tile) return TILE_SURFACE_Y;
+  const assetName = HEX_ASSETS[tile.structureIndex]?.name ?? '';
+  if (assetName === 'building-townhall') {
+    return (
+      resolveTownhallTerrainComposition(tile, HEX_ASSETS).terraceTopYLocal *
+      HEX_WORLD_SCALE
+    );
+  }
+  return TILE_SURFACE_Y;
+}
 
 // Pre-allocated scratch helpers (zero GC inside animation loop)
 const _raycaster = new THREE.Raycaster();
@@ -391,8 +409,8 @@ function buildCoordRingOverlayGeometry(
     if (!Number.isFinite(q) || !Number.isFinite(r)) continue;
 
     const center = axialToWorld(q, r);
-    const hasTile = Boolean(state.hexes[key]);
-    const y = hasTile ? TILE_SURFACE_Y + tileYOffset : emptyY;
+    const tile = state.hexes[key];
+    const y = tile ? getTileSurfaceYWorld(tile) + tileYOffset : emptyY;
     for (let edge = 0; edge < 6; edge++) {
       appendHexEdgeQuad(positions, center.x, center.z, y, edge, outerR, innerR);
     }
@@ -904,6 +922,7 @@ export class HexSceneController {
     string,
     {
       group: THREE.Group;
+      buildingGroup: THREE.Group;
       upgradeGroup: THREE.Group | null;
       structureIndex: number;
       orientation: number;
@@ -911,6 +930,7 @@ export class HexSceneController {
       underConstruction: boolean;
       level: number;
       modulesSig: string;
+      baseTerrainAsset?: string;
     }
   >();
   private seasonalTerrainMats = new Map<string, THREE.Material | THREE.Material[]>();
@@ -1002,6 +1022,16 @@ export class HexSceneController {
   private lastSelectedAdjacencySig = '';
   private rareMarkersGroup = new THREE.Group();
   private roadsMesh: THREE.Mesh;
+  private roadPiecesGroup = new THREE.Group();
+  private roadMaterialByLevel = new Map<RoadLevel, THREE.MeshStandardMaterial>();
+  private roadModelLoadInFlight = false;
+  private lastRoadsRenderParams: {
+    roads: RoadMap;
+    cities: CityEntity[];
+    connectivity?: RoadConnectivitySummary;
+    worldState: HexWorldState;
+    underConstructionKeys?: Set<string>;
+  } | null = null;
   private tradeCorridorsMesh: THREE.Mesh;
   private citiesGroup = new THREE.Group();
   private lastRoadCitySignature = '';
@@ -1682,6 +1712,7 @@ export class HexSceneController {
     this.roadsMesh.frustumCulled = false;
     this.roadsMesh.receiveShadow = this.quality.shadowsEnabled;
     this.scene.add(this.roadsMesh);
+    this.scene.add(this.roadPiecesGroup);
 
     const corridorMat = new THREE.MeshBasicMaterial({
       color: 0xfbbf24,
@@ -2344,11 +2375,14 @@ export class HexSceneController {
     }
 
     const worldPos = axialToWorld(activeCoord.q, activeCoord.r);
-    const hasTile = Boolean(
-      this.currentWorldState.hexes[hexKey(activeCoord.q, activeCoord.r)]
-    );
+    const activeTile =
+      this.currentWorldState.hexes[hexKey(activeCoord.q, activeCoord.r)];
+    const surfaceY = activeTile ? getTileSurfaceYWorld(activeTile) : 0.02;
     this.selectorGroup.position.set(worldPos.x, 0, worldPos.z);
-    this.selectorRingMesh.position.y = hasTile ? TILE_SURFACE_Y + 0.025 : 0.045;
+    this.selectorRingMesh.position.y = activeTile ? surfaceY + 0.025 : 0.045;
+    this.selectorPreviewGroup.position.y = activeTile
+      ? surfaceY + 0.055
+      : TILE_SURFACE_Y + 0.06;
     this.selectorGroup.visible = true;
 
     if (this.toolMode === 'command') {
@@ -2712,12 +2746,13 @@ export class HexSceneController {
       const tile = state.hexes[key];
       if (!tile) continue;
       const center = axialToWorld(tile.q, tile.r);
+      const ringY = getTileSurfaceYWorld(tile) + 0.024;
       for (let edge = 0; edge < 6; edge++) {
         appendHexEdgeQuad(
           positions,
           center.x,
           center.z,
-          TILE_SURFACE_Y + 0.024,
+          ringY,
           edge,
           outerR,
           innerR
@@ -2754,12 +2789,13 @@ export class HexSceneController {
       const tile = state.hexes[key];
       if (!tile) continue;
       const center = axialToWorld(tile.q, tile.r);
+      const ringY = getTileSurfaceYWorld(tile) + 0.023;
       for (let edge = 0; edge < 6; edge++) {
         appendHexEdgeQuad(
           positions,
           center.x,
           center.z,
-          TILE_SURFACE_Y + 0.023,
+          ringY,
           edge,
           outerR,
           innerR
@@ -3122,29 +3158,29 @@ export class HexSceneController {
       group.add(mast, pennant);
 
       if (level >= 2) {
-        // Prefeitura II — Sede Municipal Estruturada: plinth de pedra, escadaria, ala lateral (building-house) e lanternas
+        // Prefeitura II — Sede Municipal Estruturada: plinth de pedra, escadaria, ala lateral (unit-house) e lanternas
         const plinthGeo = this.getSharedUpgradeGeo(
-          'tier-plinth',
-          () => new THREE.CylinderGeometry(0.41, 0.44, 0.048, 6)
+          'th-plinth',
+          () => new THREE.CylinderGeometry(0.34, 0.37, 0.024, 6)
         );
         const plinth = new THREE.Mesh(plinthGeo, this.upgradeStoneMat);
-        plinth.position.set(0, plinthY + 0.018, 0);
+        plinth.position.set(0, plinthY + 0.012, 0);
         group.add(plinth);
 
         const stepGeo = this.getSharedUpgradeGeo(
           'th-steps',
-          () => new THREE.BoxGeometry(0.16, 0.032, 0.08)
+          () => new THREE.BoxGeometry(0.15, 0.032, 0.085)
         );
         const steps = new THREE.Mesh(stepGeo, this.upgradeStoneMat);
-        steps.position.set(0, yBase + 0.016, 0.26);
+        steps.position.set(0, yBase + 0.012, 0.255);
         group.add(steps);
 
-        const wingTemplate = this.modelCache.get('building-house');
+        const wingTemplate = this.modelCache.get('unit-house');
         if (wingTemplate) {
           const wingClone = wingTemplate.clone(true);
           this.applyOwnerMaterials(wingClone, owner, false);
-          wingClone.scale.setScalar(0.54);
-          wingClone.position.set(0.24, yBase - 0.08, -0.06);
+          wingClone.scale.setScalar(0.68);
+          wingClone.position.set(0.24, yBase, -0.05);
           wingClone.rotation.y = Math.PI / 6;
           group.add(wingClone);
         } else {
@@ -3157,9 +3193,9 @@ export class HexSceneController {
             () => new THREE.ConeGeometry(0.135, 0.1, 4)
           );
           const annex = new THREE.Mesh(annexGeo, this.upgradeStoneMat);
-          annex.position.set(0.26, yBase + 0.09, -0.1);
+          annex.position.set(0.24, yBase + 0.07, -0.06);
           const roof = new THREE.Mesh(annexRoofGeo, this.upgradeRoofMat);
-          roof.position.set(0.26, yBase + 0.21, -0.1);
+          roof.position.set(0.24, yBase + 0.19, -0.06);
           roof.rotation.y = Math.PI / 4;
           group.add(annex, roof);
         }
@@ -3731,9 +3767,16 @@ export class HexSceneController {
           const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
           roof.position.set(0, 0.135, 0);
           roof.rotation.y = Math.PI / 4;
+          const hoist = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-mkt-hoist', () => new THREE.BoxGeometry(0.016, 0.016, 0.05)),
+            this.upgradeTimberMat
+          );
+          hoist.position.set(0, 0.118, 0.064);
           const crate = new THREE.Mesh(crateSmGeo, this.upgradeGoldMat);
           crate.position.set(0.045, 0.016, 0.062);
-          sub.add(base, loft, roof, crate);
+          const crate2 = new THREE.Mesh(crateSmGeo, this.upgradeCanvasMat);
+          crate2.position.set(-0.042, 0.016, 0.062);
+          sub.add(base, loft, roof, hoist, crate, crate2);
           break;
         }
         case 'expanded_stalls': {
@@ -3755,6 +3798,10 @@ export class HexSceneController {
           const a2 = new THREE.Mesh(awningGeo, this.upgradeCanvasMat);
           a2.position.set(0.038, 0.068, 0.015);
           a2.rotation.x = 0.25;
+          const a3 = new THREE.Mesh(awningGeo, this.upgradeGoldMat);
+          a3.scale.set(0.75, 1, 0.75);
+          a3.position.set(0, 0.064, -0.038);
+          a3.rotation.x = 0.2;
           const pole1 = new THREE.Mesh(lampPoleGeo, this.upgradeTimberMat);
           pole1.position.set(-0.056, 0.038, -0.018);
           const pole2 = new THREE.Mesh(lampPoleGeo, this.upgradeTimberMat);
@@ -3764,15 +3811,22 @@ export class HexSceneController {
             this.upgradeGoldMat
           );
           goods.position.set(-0.035, 0.038, 0.026);
-          sub.add(c1, c2, a1, a2, pole1, pole2, goods);
+          const goods2 = new THREE.Mesh(crateSmGeo, this.upgradeCanvasMat);
+          goods2.position.set(0.034, 0.036, 0.034);
+          sub.add(c1, c2, a1, a2, a3, pole1, pole2, goods, goods2);
           break;
         }
         case 'exchange_hall': {
+          const plinth = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-exch-plinth', () => new THREE.BoxGeometry(0.145, 0.018, 0.135)),
+            this.upgradeStoneMat
+          );
+          plinth.position.set(0, 0.009, 0);
           const body = new THREE.Mesh(
             this.getSharedUpgradeGeo('mod-exch-body', () => new THREE.BoxGeometry(0.12, 0.1, 0.11)),
             this.upgradeStoneMat
           );
-          body.position.set(0, 0.046, 0);
+          body.position.set(0, 0.054, 0);
           const dome = new THREE.Mesh(
             this.getSharedUpgradeGeo(
               'mod-exch-dome',
@@ -3780,32 +3834,47 @@ export class HexSceneController {
             ),
             this.upgradeGoldMat
           );
-          dome.position.set(0, 0.095, 0);
+          dome.position.set(0, 0.104, 0);
+          const finial = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          finial.position.set(0, 0.156, 0);
+          const colL = new THREE.Mesh(lampPoleGeo, this.upgradeCanvasMat);
+          colL.position.set(-0.048, 0.052, 0.06);
+          const colR = new THREE.Mesh(lampPoleGeo, this.upgradeCanvasMat);
+          colR.position.set(0.048, 0.052, 0.06);
           const windowPane = new THREE.Mesh(winSmGeo, this.nightLanternGlowMat);
-          windowPane.position.set(0, 0.055, 0.054);
-          sub.add(body, dome, windowPane);
+          windowPane.position.set(0, 0.06, 0.054);
+          sub.add(plinth, body, dome, finial, colL, colR, windowPane);
           break;
         }
         case 'trade_center': {
           const base = new THREE.Mesh(
-            this.getSharedUpgradeGeo('mod-tc-base', () => new THREE.BoxGeometry(0.135, 0.09, 0.115)),
+            this.getSharedUpgradeGeo('mod-tc-base', () => new THREE.BoxGeometry(0.142, 0.092, 0.122)),
             this.upgradeStoneMat
           );
-          base.position.set(0, 0.04, 0);
+          base.position.set(0, 0.042, 0);
+          const belt = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-tc-belt', () => new THREE.BoxGeometry(0.15, 0.016, 0.13)),
+            this.upgradeGoldMat
+          );
+          belt.position.set(0, 0.088, 0);
           const roof = new THREE.Mesh(
-            this.getSharedUpgradeGeo('mod-tc-roof', () => new THREE.ConeGeometry(0.102, 0.065, 4)),
+            this.getSharedUpgradeGeo('mod-tc-roof', () => new THREE.ConeGeometry(0.108, 0.065, 4)),
             this.upgradeRoofMat
           );
-          roof.position.set(0, 0.115, 0);
+          roof.position.set(0, 0.122, 0);
           roof.rotation.y = Math.PI / 4;
           const cupola = new THREE.Mesh(
             this.getSharedUpgradeGeo('mod-tc-spire', () => new THREE.CylinderGeometry(0.026, 0.032, 0.06, 6)),
             this.upgradeCanvasMat
           );
-          cupola.position.set(0, 0.155, 0);
+          cupola.position.set(0, 0.162, 0);
           const crown = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
-          crown.position.set(0, 0.195, 0);
-          sub.add(base, roof, cupola, crown);
+          crown.position.set(0, 0.202, 0);
+          const bannerL = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          bannerL.position.set(-0.062, 0.095, 0.056);
+          const bannerR = new THREE.Mesh(orbSmGeo, this.nightLanternGlowMat);
+          bannerR.position.set(0.062, 0.095, 0.056);
+          sub.add(base, belt, roof, cupola, crown, bannerL, bannerR);
           break;
         }
         case 'smelter_depot': {
@@ -4953,6 +5022,30 @@ export class HexSceneController {
     oldPenGeo.dispose();
     this.wakeRenderLoop();
   }
+  private getRoadLevelMaterial(
+    level: RoadLevel,
+    templateMat: THREE.Material | THREE.Material[]
+  ): THREE.MeshStandardMaterial {
+    let cached = this.roadMaterialByLevel.get(level);
+    if (!cached) {
+      const def = ROAD_CATALOG[level];
+      const base = Array.isArray(templateMat) ? templateMat[0] : templateMat;
+      const cloned = (base ? base.clone() : new THREE.MeshStandardMaterial()) as THREE.MeshStandardMaterial;
+      cloned.color = new THREE.Color(def.colorHex);
+      cloned.roughness = Math.max(0.45, 0.88 - level * 0.08);
+      cloned.metalness = level === 5 ? 0.16 : level >= 3 ? 0.06 : 0.02;
+      cloned.polygonOffset = true;
+      cloned.polygonOffsetFactor = -1;
+      cloned.polygonOffsetUnits = -1;
+      if ('envMapIntensity' in cloned) {
+        cloned.envMapIntensity = 0.25;
+      }
+      this.roadMaterialByLevel.set(level, cloned);
+      cached = cloned;
+    }
+    return cached;
+  }
+
   public syncRoadsAndCities(params: {
     roads: RoadMap;
     cities: CityEntity[];
@@ -4961,6 +5054,7 @@ export class HexSceneController {
     underConstructionKeys?: Set<string>;
   }) {
     const { roads, cities, connectivity, worldState, underConstructionKeys } = params;
+    this.lastRoadsRenderParams = params;
 
     const roadSig = Object.values(roads)
       .map((r) => `${r.q},${r.r}:${r.level}:${r.owner}`)
@@ -4975,19 +5069,57 @@ export class HexSceneController {
       .map((t) => `${t.q},${t.r}:${underConstructionKeys?.has(hexKey(t.q, t.r)) ? 'u' : 'c'}`)
       .sort()
       .join('|');
-    const sig = `${roadSig}#${citySig}#${bridgeSig}`;
+    const hubSig = Object.values(worldState.hexes)
+      .filter((t) => {
+        if (t.owner !== 'player') return false;
+        const n = HEX_ASSETS[t.structureIndex]?.name ?? '';
+        return (
+          n === 'building-market' ||
+          n === 'building-port' ||
+          n === 'building-townhall' ||
+          n === 'building-village'
+        );
+      })
+      .map((t) => `${t.q},${t.r}:${underConstructionKeys?.has(hexKey(t.q, t.r)) ? 'u' : 'c'}`)
+      .sort()
+      .join('|');
+    const sig = `${roadSig}#${citySig}#${bridgeSig}#${hubSig}`;
     if (sig === this.lastRoadCitySignature) return;
     this.lastRoadCitySignature = sig;
+
+    // Ensure all 13 Kenney path-*.glb templates are cached for 3D road rendering
+    const missingRoadModels = ROAD_PIECE_ASSETS.filter(
+      (name) => !this.terrainSubMeshes.has(name)
+    );
+    if (missingRoadModels.length > 0 && !this.roadModelLoadInFlight) {
+      this.roadModelLoadInFlight = true;
+      void Promise.all(
+        missingRoadModels.map((name) => this.loadModel(name).catch(() => null))
+      ).then(() => {
+        this.roadModelLoadInFlight = false;
+        if (!this.disposed && this.lastRoadsRenderParams) {
+          this.lastRoadCitySignature = '';
+          this.syncRoadsAndCities(this.lastRoadsRenderParams);
+        }
+      });
+    }
 
     const cityByKey = new Map<string, CityEntity>();
     for (const c of cities) {
       cityByKey.set(hexKey(c.center.q, c.center.r), c);
     }
 
-    // Collect road-capable nodes (roads + completed bridges + cities)
+    // Collect road-capable nodes (explicit roads + completed bridges + cities + Markets/Ports/Villages)
     const roadNodes = new Map<
       string,
-      { q: number; r: number; level: RoadLevel; isExplicitRoad: boolean; isBridge: boolean }
+      {
+        q: number;
+        r: number;
+        level: RoadLevel;
+        isExplicitRoad: boolean;
+        isBridge: boolean;
+        isHub: boolean;
+      }
     >();
     for (const [key, rTile] of Object.entries(roads)) {
       const worldTile = worldState.hexes[key];
@@ -4998,14 +5130,15 @@ export class HexSceneController {
         level: rTile.level,
         isExplicitRoad: true,
         isBridge: false,
+        isHub: false,
       });
     }
     for (const tile of Object.values(worldState.hexes)) {
       if (tile.owner !== 'player') continue;
       const k = hexKey(tile.q, tile.r);
       const assetName = HEX_ASSETS[tile.structureIndex]?.name ?? '';
-      const isCompletedBridge =
-        assetName === 'bridge' && !underConstructionKeys?.has(k);
+      const isComplete = !underConstructionKeys?.has(k);
+      const isCompletedBridge = assetName === 'bridge' && isComplete;
       if (isCompletedBridge && !roadNodes.has(k)) {
         roadNodes.set(k, {
           q: tile.q,
@@ -5013,16 +5146,27 @@ export class HexSceneController {
           level: 2,
           isExplicitRoad: false,
           isBridge: true,
+          isHub: false,
         });
       }
       const cityHere = cityByKey.get(k);
-      if (cityHere && !roadNodes.has(k)) {
+      const isCommerceOrCivicHub =
+        isComplete &&
+        (assetName === 'building-market' ||
+          assetName === 'building-port' ||
+          assetName === 'building-village' ||
+          assetName === 'building-townhall' ||
+          assetName === 'building-castle');
+      if ((cityHere || isCommerceOrCivicHub) && !roadNodes.has(k)) {
         roadNodes.set(k, {
           q: tile.q,
           r: tile.r,
-          level: Math.max(2, Math.min(5, cityHere.level)) as RoadLevel,
+          level: cityHere
+            ? (Math.max(2, Math.min(5, cityHere.level)) as RoadLevel)
+            : 2,
           isExplicitRoad: false,
           isBridge: false,
+          isHub: true,
         });
       }
     }
@@ -5037,6 +5181,13 @@ export class HexSceneController {
           }
         }
       }
+    }
+
+    // Clear previous instanced 3D path-*.glb meshes (shared geometries/materials are NOT disposed)
+    while (this.roadPiecesGroup.children.length > 0) {
+      const child = this.roadPiecesGroup.children[0] as THREE.InstancedMesh;
+      this.roadPiecesGroup.remove(child);
+      child.dispose();
     }
 
     const roadPositions: number[] = [];
@@ -5069,30 +5220,192 @@ export class HexSceneController {
       }
     };
 
-    const yRoad = TILE_SURFACE_Y + 0.016;
-    const yCurb = TILE_SURFACE_Y + 0.013;
-    const yCorridor = TILE_SURFACE_Y + 0.019;
+    const pushBoxPrism = (
+      cx: number,
+      cz: number,
+      yMin: number,
+      yMax: number,
+      halfX: number,
+      halfZ: number,
+      rotCos: number,
+      rotSin: number,
+      colorHex: string
+    ) => {
+      _colorTmp.set(colorHex);
+      const pts = [
+        [-halfX, -halfZ],
+        [halfX, -halfZ],
+        [halfX, halfZ],
+        [-halfX, halfZ],
+      ].map(([lx, lz]) => [
+        cx + lx * rotCos - lz * rotSin,
+        cz + lx * rotSin + lz * rotCos,
+      ]);
+      const pushTri = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cxp: number, cy: number, czp: number) => {
+        roadPositions.push(ax, ay, az, bx, by, bz, cxp, cy, czp);
+        for (let i = 0; i < 3; i++) {
+          roadColors.push(_colorTmp.r, _colorTmp.g, _colorTmp.b);
+        }
+      };
+      // Top cap
+      pushTri(pts[0][0], yMax, pts[0][1], pts[1][0], yMax, pts[1][1], pts[2][0], yMax, pts[2][1]);
+      pushTri(pts[0][0], yMax, pts[0][1], pts[2][0], yMax, pts[2][1], pts[3][0], yMax, pts[3][1]);
+      // Sides
+      for (let s = 0; s < 4; s++) {
+        const p0 = pts[s];
+        const p1 = pts[(s + 1) % 4];
+        pushTri(p0[0], yMin, p0[1], p1[0], yMin, p1[1], p1[0], yMax, p1[1]);
+        pushTri(p0[0], yMin, p0[1], p1[0], yMax, p1[1], p0[0], yMax, p0[1]);
+      }
+    };
+
+    const roadPieceBuckets = new Map<
+      string,
+      {
+        assetName: string;
+        level: RoadLevel;
+        transforms: Array<{ x: number; y: number; z: number; rotDeg: number; scaleY: number }>;
+      }
+    >();
+
+    const roadLampCoords: Array<{ x: number; y: number; z: number }> = [];
 
     for (const [k, node] of roadNodes.entries()) {
+      const worldTile = worldState.hexes[k];
+      if (!worldTile) continue;
       const center = axialToWorld(node.q, node.r);
       const def = ROAD_CATALOG[node.level];
-      const halfW = (0.072 + node.level * 0.018) * HEX_WORLD_SCALE;
-      const curbW = halfW + 0.018 * HEX_WORLD_SCALE;
 
-      let neighborLinks = 0;
-      for (const dir of AXIAL_DIRECTIONS) {
-        const nq = node.q + dir.q;
-        const nr = node.r + dir.r;
-        const nk = hexKey(nq, nr);
+      // Compute exact 6-bit connectivity mask using AXIAL_STEPS
+      let mask6 = 0;
+      const activeDirs: number[] = [];
+      for (let dirIdx = 0; dirIdx < AXIAL_STEPS.length; dirIdx++) {
+        const step = AXIAL_STEPS[dirIdx];
+        const nk = hexKey(node.q + step.q, node.r + step.r);
         const neighbor = roadNodes.get(nk);
         if (!neighbor) continue;
-        // Connect only when at least one endpoint is an explicit road or bridge (avoid linking 2 adjacent non-road cities without road)
-        if (!node.isExplicitRoad && !node.isBridge && !neighbor.isExplicitRoad && !neighbor.isBridge) {
+        if (
+          !node.isExplicitRoad &&
+          !node.isBridge &&
+          !neighbor.isExplicitRoad &&
+          !neighbor.isBridge
+        ) {
           continue;
         }
-        neighborLinks += 1;
+        mask6 |= 1 << dirIdx;
+        activeDirs.push(dirIdx);
+      }
 
-        const nCenter = axialToWorld(nq, nr);
+      // Auto-orient bridge mesh so its span aligns with road approaches
+      if (node.isBridge) {
+        const placed = this.placedMeshes.get(k);
+        if (placed) {
+          const bridgeDeg = resolveBridgeOrientationFromMask(mask6, worldTile.orientation);
+          if (placed.orientation !== bridgeDeg) {
+            placed.orientation = bridgeDeg;
+            placed.buildingGroup.rotation.y = THREE.MathUtils.degToRad(bridgeDeg);
+          }
+        }
+        // Subtle golden inlay across Lv5/multi-city bridges
+        if (corridorKeys.has(k)) {
+          const bDeg = resolveBridgeOrientationFromMask(mask6, worldTile.orientation);
+          const bRad = THREE.MathUtils.degToRad(bDeg);
+          const ux = Math.cos(bRad);
+          const uz = -Math.sin(bRad);
+          const px = -uz;
+          const pz = ux;
+          const cw = 0.032 * HEX_WORLD_SCALE;
+          const seg = HEX_COL_STEP * 0.48;
+          const yBridgeInlay = TILE_SURFACE_Y + 0.042 * HEX_WORLD_SCALE;
+          corridorPositions.push(
+            center.x - ux * seg - px * cw, yBridgeInlay, center.z - uz * seg - pz * cw,
+            center.x + ux * seg - px * cw, yBridgeInlay, center.z + uz * seg - pz * cw,
+            center.x + ux * seg + px * cw, yBridgeInlay, center.z + uz * seg + pz * cw,
+            center.x - ux * seg - px * cw, yBridgeInlay, center.z - uz * seg - pz * cw,
+            center.x + ux * seg + px * cw, yBridgeInlay, center.z + uz * seg + pz * cw,
+            center.x - ux * seg + px * cw, yBridgeInlay, center.z - uz * seg + pz * cw
+          );
+        }
+        continue;
+      }
+
+      if (!node.isExplicitRoad) continue;
+
+      const tileAssetName = HEX_ASSETS[worldTile.structureIndex]?.name ?? '';
+      const terrainPenalty = computeRoadTerrainPenaltyPct(worldTile, HEX_ASSETS);
+      const isHillOrMountain =
+        tileAssetName === 'grass-hill' ||
+        tileAssetName === 'stone-hill' ||
+        tileAssetName === 'building-mine' ||
+        terrainPenalty >= 14;
+      const roadSurfaceY = isHillOrMountain
+        ? TILE_SURFACE_Y + 0.14 * HEX_WORLD_SCALE
+        : TILE_SURFACE_Y;
+
+      const piece = resolveRoadPieceForMask(mask6);
+      const bucketKey = `${piece.assetName}:${node.level}`;
+      let bucket = roadPieceBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          assetName: piece.assetName,
+          level: node.level,
+          transforms: [],
+        };
+        roadPieceBuckets.set(bucketKey, bucket);
+      }
+
+      const hasCachedPiece = this.terrainSubMeshes.has(piece.assetName);
+      if (hasCachedPiece) {
+        bucket.transforms.push({
+          x: center.x,
+          y: roadSurfaceY - 0.002,
+          z: center.z,
+          rotDeg: piece.rotationDeg,
+          scaleY: def.visual.reliefScaleY,
+        });
+      }
+
+      // On isolated road hexes (mask6 === 0), draw a central paved/earth hub pad so it reads clearly
+      if (piece.isIsolatedPad || !hasCachedPiece) {
+        const padHalf = (0.14 + node.level * 0.015) * HEX_WORLD_SCALE;
+        pushBoxPrism(
+          center.x,
+          center.z,
+          TILE_SURFACE_Y,
+          roadSurfaceY + 0.025 * HEX_WORLD_SCALE * def.visual.reliefScaleY,
+          padHalf,
+          padHalf,
+          1,
+          0,
+          def.colorHex
+        );
+      }
+
+      // Stone causeway foundation under roads crossing hills/mountains
+      if (isHillOrMountain) {
+        pushBoxPrism(
+          center.x,
+          center.z,
+          TILE_SURFACE_Y,
+          roadSurfaceY,
+          0.16 * HEX_WORLD_SCALE,
+          0.16 * HEX_WORLD_SCALE,
+          1,
+          0,
+          '#646b73'
+        );
+      }
+
+      const topSurfaceY =
+        roadSurfaceY + 0.025 * HEX_WORLD_SCALE * def.visual.reliefScaleY;
+      const laneHalfW = 0.135 * HEX_WORLD_SCALE * def.visual.widthScale;
+      const curbOffset = laneHalfW + 0.022 * HEX_WORLD_SCALE;
+      const curbHalfW = 0.018 * HEX_WORLD_SCALE;
+
+      for (const dirIdx of activeDirs) {
+        const step = AXIAL_STEPS[dirIdx];
+        const nk = hexKey(node.q + step.q, node.r + step.r);
+        const nCenter = axialToWorld(node.q + step.q, node.r + step.r);
         const dx = nCenter.x - center.x;
         const dz = nCenter.z - center.z;
         const dist = Math.hypot(dx, dz);
@@ -5102,62 +5415,177 @@ export class HexSceneController {
         const px = -uz;
         const pz = ux;
 
-        const segLen = dist * 0.52;
-        const ex = center.x + ux * segLen;
-        const ez = center.z + uz * segLen;
+        // Fallback flat quad if path-*.glb not cached yet
+        if (!hasCachedPiece) {
+          const segLen = dist * 0.52;
+          const ex = center.x + ux * segLen;
+          const ez = center.z + uz * segLen;
+          pushColorQuad(
+            center.x - px * laneHalfW, center.z - pz * laneHalfW,
+            ex - px * laneHalfW, ez - pz * laneHalfW,
+            ex + px * laneHalfW, ez + pz * laneHalfW,
+            center.x + px * laneHalfW, center.z + pz * laneHalfW,
+            topSurfaceY,
+            def.colorHex
+          );
+        }
 
-        // Dark backing curb + top road ribbon
-        pushColorQuad(
-          center.x - px * curbW, center.z - pz * curbW,
-          ex - px * curbW, ez - pz * curbW,
-          ex + px * curbW, ez + pz * curbW,
-          center.x + px * curbW, center.z + pz * curbW,
-          yCurb,
-          '#3c3426'
-        );
-        pushColorQuad(
-          center.x - px * halfW, center.z - pz * halfW,
-          ex - px * halfW, ez - pz * halfW,
-          ex + px * halfW, ez + pz * halfW,
-          center.x + px * halfW, center.z + pz * halfW,
-          yRoad,
-          def.colorHex
-        );
+        // Lv 3-5 raised stone curbs along road flanks
+        if (def.visual.hasCurb) {
+          const midX = center.x + ux * (dist * 0.28);
+          const midZ = center.z + uz * (dist * 0.28);
+          const segHalfLen = dist * 0.2;
+          pushBoxPrism(
+            midX - px * curbOffset,
+            midZ - pz * curbOffset,
+            roadSurfaceY,
+            topSurfaceY + 0.012 * HEX_WORLD_SCALE,
+            segHalfLen,
+            curbHalfW,
+            ux,
+            uz,
+            def.visual.curbColorHex
+          );
+          pushBoxPrism(
+            midX + px * curbOffset,
+            midZ + pz * curbOffset,
+            roadSurfaceY,
+            topSurfaceY + 0.012 * HEX_WORLD_SCALE,
+            segHalfLen,
+            curbHalfW,
+            ux,
+            uz,
+            def.visual.curbColorHex
+          );
+        }
 
-        // Golden center thread on multi-city trade corridors
-        if (corridorKeys.has(k) && corridorKeys.has(nk)) {
-          const cw = Math.max(0.025 * HEX_WORLD_SCALE, halfW * 0.32);
+        // Lv 2 timber edge bollards so dirt roads clearly step above Lv 1 Trilha
+        if (node.level === 2 && !isHillOrMountain) {
+          const bollardX = center.x + ux * (dist * 0.34) + px * (laneHalfW + 0.03 * HEX_WORLD_SCALE);
+          const bollardZ = center.z + uz * (dist * 0.34) + pz * (laneHalfW + 0.03 * HEX_WORLD_SCALE);
+          pushBoxPrism(
+            bollardX,
+            bollardZ,
+            roadSurfaceY,
+            topSurfaceY + 0.025 * HEX_WORLD_SCALE,
+            0.018 * HEX_WORLD_SCALE,
+            0.018 * HEX_WORLD_SCALE,
+            1,
+            0,
+            def.visual.curbColorHex
+          );
+        }
+
+        // Lv 5 golden trade inlay OR multi-city trade corridor gold thread
+        if (def.visual.hasGoldInlay || (corridorKeys.has(k) && corridorKeys.has(nk))) {
+          const cw = def.visual.hasGoldInlay
+            ? 0.03 * HEX_WORLD_SCALE
+            : 0.022 * HEX_WORLD_SCALE;
+          const segLen = dist * 0.51;
+          const ex = center.x + ux * segLen;
+          const ez = center.z + uz * segLen;
+          const yInlay = topSurfaceY + 0.006 * HEX_WORLD_SCALE;
           corridorPositions.push(
-            center.x - px * cw, yCorridor, center.z - pz * cw,
-            ex - px * cw, yCorridor, ez - pz * cw,
-            ex + px * cw, yCorridor, ez + pz * cw,
-            center.x - px * cw, yCorridor, center.z - pz * cw,
-            ex + px * cw, yCorridor, ez + pz * cw,
-            center.x + px * cw, yCorridor, center.z + pz * cw
+            center.x - px * cw, yInlay, center.z - pz * cw,
+            ex - px * cw, yInlay, ez - pz * cw,
+            ex + px * cw, yInlay, ez + pz * cw,
+            center.x - px * cw, yInlay, center.z - pz * cw,
+            ex + px * cw, yInlay, ez + pz * cw,
+            center.x + px * cw, yInlay, center.z + pz * cw
           );
         }
       }
 
-      // Draw central hub medallion for explicit roads so isolated or branching roads are clearly visible
-      if (node.isExplicitRoad) {
-        const hubR = halfW * (neighborLinks > 0 ? 1.25 : 1.8);
-        const hubCurbR = hubR + 0.018 * HEX_WORLD_SCALE;
-        pushColorQuad(
-          center.x - hubCurbR, center.z - hubCurbR,
-          center.x + hubCurbR, center.z - hubCurbR,
-          center.x + hubCurbR, center.z + hubCurbR,
-          center.x - hubCurbR, center.z + hubCurbR,
-          yCurb,
-          '#3c3426'
+      // Lv 3-5 roadside stone milestones
+      if (def.visual.hasMilestones && !hasHexConstruction(worldTile, HEX_ASSETS)) {
+        const mx = center.x - 0.24 * HEX_WORLD_SCALE;
+        const mz = center.z + 0.22 * HEX_WORLD_SCALE;
+        pushBoxPrism(
+          mx,
+          mz,
+          roadSurfaceY,
+          topSurfaceY + (node.level >= 4 ? 0.068 : 0.048) * HEX_WORLD_SCALE,
+          0.024 * HEX_WORLD_SCALE,
+          0.024 * HEX_WORLD_SCALE,
+          1,
+          0,
+          node.level === 5 ? '#f59e0b' : '#d6d3d1'
         );
-        pushColorQuad(
-          center.x - hubR, center.z - hubR,
-          center.x + hubR, center.z - hubR,
-          center.x + hubR, center.z + hubR,
-          center.x - hubR, center.z + hubR,
-          yRoad,
-          def.colorHex
+      }
+
+      // Lv 4-5 roadside lanterns (and Lv 3 intersections)
+      if (def.visual.hasLanterns || (node.level === 3 && activeDirs.length >= 3)) {
+        const lx = center.x + 0.21 * HEX_WORLD_SCALE;
+        const lz = center.z - 0.21 * HEX_WORLD_SCALE;
+        pushBoxPrism(
+          lx,
+          lz,
+          roadSurfaceY,
+          topSurfaceY + 0.095 * HEX_WORLD_SCALE,
+          0.015 * HEX_WORLD_SCALE,
+          0.015 * HEX_WORLD_SCALE,
+          1,
+          0,
+          node.level === 5 ? '#92400e' : '#3c3426'
         );
+        roadLampCoords.push({
+          x: lx,
+          y: topSurfaceY + 0.115 * HEX_WORLD_SCALE,
+          z: lz,
+        });
+        if (node.level === 5) {
+          const lx2 = center.x - 0.21 * HEX_WORLD_SCALE;
+          const lz2 = center.z + 0.21 * HEX_WORLD_SCALE;
+          pushBoxPrism(
+            lx2,
+            lz2,
+            roadSurfaceY,
+            topSurfaceY + 0.095 * HEX_WORLD_SCALE,
+            0.015 * HEX_WORLD_SCALE,
+            0.015 * HEX_WORLD_SCALE,
+            1,
+            0,
+            '#92400e'
+          );
+          roadLampCoords.push({
+            x: lx2,
+            y: topSurfaceY + 0.115 * HEX_WORLD_SCALE,
+            z: lz2,
+          });
+        }
+      }
+    }
+
+    // Build instanced 3D path-*.glb road meshes (1 draw call per active shape × level)
+    for (const bucket of roadPieceBuckets.values()) {
+      if (bucket.transforms.length === 0) continue;
+      const subMeshes = this.terrainSubMeshes.get(bucket.assetName);
+      if (!subMeshes || subMeshes.length === 0) continue;
+      for (const sub of subMeshes) {
+        const roadMat = this.getRoadLevelMaterial(bucket.level, sub.material);
+        const im = new THREE.InstancedMesh(
+          sub.geometry,
+          roadMat,
+          bucket.transforms.length
+        );
+        im.castShadow = false;
+        im.receiveShadow = this.quality.shadowsEnabled;
+        for (let i = 0; i < bucket.transforms.length; i++) {
+          const tr = bucket.transforms[i];
+          _posVec.set(tr.x, tr.y, tr.z);
+          _quat.setFromAxisAngle(_yAxis, THREE.MathUtils.degToRad(tr.rotDeg));
+          _moveVec.set(
+            HEX_WORLD_SCALE,
+            HEX_WORLD_SCALE * tr.scaleY,
+            HEX_WORLD_SCALE
+          );
+          _tileMatrix.compose(_posVec, _quat, _moveVec);
+          _finalMatrix.multiplyMatrices(_tileMatrix, sub.localMatrix);
+          im.setMatrixAt(i, _finalMatrix);
+        }
+        im.instanceMatrix.needsUpdate = true;
+        im.computeBoundingSphere();
+        this.roadPiecesGroup.add(im);
       }
     }
 
@@ -5184,18 +5612,6 @@ export class HexSceneController {
     this.tradeCorridorsMesh.geometry = nextCorridorGeo;
     oldCorridorGeo.dispose();
 
-    // Rebuild instanced road streetlamps (1 draw call for all road lanterns across the map)
-    const roadLampCoords: Array<{ x: number; z: number }> = [];
-    for (const node of roadNodes.values()) {
-      if (!node.isExplicitRoad && !node.isBridge) continue;
-      if (node.level >= 2 || (node.q + node.r) % 2 === 0) {
-        const c = axialToWorld(node.q, node.r);
-        roadLampCoords.push({
-          x: c.x + 0.14 * HEX_WORLD_SCALE,
-          z: c.z - 0.14 * HEX_WORLD_SCALE,
-        });
-      }
-    }
     if (roadLampCoords.length > 0) {
       if (this.roadLanternsMesh.instanceMatrix.count < roadLampCoords.length) {
         const oldGeo = this.roadLanternsMesh.geometry;
@@ -5212,7 +5628,7 @@ export class HexSceneController {
       for (let i = 0; i < roadLampCoords.length; i++) {
         _dummy.position.set(
           roadLampCoords[i].x,
-          TILE_SURFACE_Y + 0.08 * HEX_WORLD_SCALE,
+          roadLampCoords[i].y,
           roadLampCoords[i].z
         );
         _dummy.rotation.set(0, 0, 0);
@@ -5257,12 +5673,15 @@ export class HexSceneController {
     );
 
     for (const city of cities) {
+      const centerKey = hexKey(city.center.q, city.center.r);
+      const centerTile = worldState.hexes[centerKey];
+      const citySurfaceY = getTileSurfaceYWorld(centerTile);
       const pos = axialToWorld(city.center.q, city.center.r);
       const group = new THREE.Group();
       group.position.set(pos.x, 0, pos.z);
 
-      const outerR = HEX_OUTER_RADIUS * (0.56 + city.level * 0.042);
-      const innerR = outerR - HEX_OUTER_RADIUS * 0.11;
+      const outerR = HEX_OUTER_RADIUS * Math.min(0.76, 0.56 + city.level * 0.04);
+      const innerR = outerR - HEX_OUTER_RADIUS * 0.1;
       const ringColor =
         city.level >= 5
           ? 0xf59e0b
@@ -5284,10 +5703,10 @@ export class HexSceneController {
           polygonOffsetUnits: -1,
         })
       );
-      plazaRing.position.y = TILE_SURFACE_Y + 0.014;
+      plazaRing.position.y = citySurfaceY + 0.012;
       group.add(plazaRing);
 
-      // Offset heraldic banner spire on edge corner so it frames the central building without clipping
+      // Offset heraldic banner spire on terrace edge corner so it frames the central building without clipping
       const poleHeight = (0.28 + city.level * 0.08) * HEX_WORLD_SCALE;
       const poleMat = new THREE.MeshStandardMaterial({
         color: 0x3c3426,
@@ -5313,16 +5732,16 @@ export class HexSceneController {
         ),
         poleMat
       );
-      const bx = 0.34 * HEX_WORLD_SCALE;
-      const bz = 0.24 * HEX_WORLD_SCALE;
-      pole.position.set(bx, TILE_SURFACE_Y + poleHeight * 0.5, bz);
+      const bx = 0.31 * HEX_WORLD_SCALE;
+      const bz = 0.21 * HEX_WORLD_SCALE;
+      pole.position.set(bx, citySurfaceY + poleHeight * 0.5, bz);
       pole.castShadow = this.quality.shadowsEnabled;
 
       const pennant = new THREE.Mesh(
         new THREE.ConeGeometry(0.065 * HEX_WORLD_SCALE, 0.14 * HEX_WORLD_SCALE, 4),
         bannerMat
       );
-      pennant.position.set(bx, TILE_SURFACE_Y + poleHeight + 0.04 * HEX_WORLD_SCALE, bz);
+      pennant.position.set(bx, citySurfaceY + poleHeight + 0.04 * HEX_WORLD_SCALE, bz);
       this.cityPennants.push({
         mesh: pennant,
         baseX: bx,
@@ -5335,19 +5754,19 @@ export class HexSceneController {
       const lampOffsets: Array<[number, number]> =
         city.level >= 2
           ? [
-              [-0.32 * HEX_WORLD_SCALE, -0.22 * HEX_WORLD_SCALE],
-              [0.3 * HEX_WORLD_SCALE, -0.22 * HEX_WORLD_SCALE],
+              [-0.29 * HEX_WORLD_SCALE, -0.2 * HEX_WORLD_SCALE],
+              [0.27 * HEX_WORLD_SCALE, -0.2 * HEX_WORLD_SCALE],
             ]
-          : [[-0.32 * HEX_WORLD_SCALE, -0.22 * HEX_WORLD_SCALE]];
+          : [[-0.29 * HEX_WORLD_SCALE, -0.2 * HEX_WORLD_SCALE]];
       for (const [lx, lz] of lampOffsets) {
         const lPost = new THREE.Mesh(cityLampPostGeo, this.upgradeTimberMat);
         lPost.userData.sharedGeo = true;
         lPost.userData.sharedMat = true;
-        lPost.position.set(lx, TILE_SURFACE_Y + 0.08 * HEX_WORLD_SCALE, lz);
+        lPost.position.set(lx, citySurfaceY + 0.08 * HEX_WORLD_SCALE, lz);
         const lOrb = new THREE.Mesh(cityLampOrbGeo, this.nightLanternGlowMat);
         lOrb.userData.sharedGeo = true;
         lOrb.userData.sharedMat = true;
-        lOrb.position.set(lx, TILE_SURFACE_Y + 0.17 * HEX_WORLD_SCALE, lz);
+        lOrb.position.set(lx, citySurfaceY + 0.17 * HEX_WORLD_SCALE, lz);
         group.add(lPost, lOrb);
       }
 
@@ -5682,7 +6101,7 @@ export class HexSceneController {
     this.refreshSelectorAnchor();
 
     // Classify tiles into batched natural terrain vs. individual construction meshes
-    const uniqueNames = new Set<string>();
+    const uniqueNames = new Set<string>(ROAD_PIECE_ASSETS);
     const terrainBuckets = new Map<
       string,
       Array<{ tile: PlacedHex; owner: HexOwner }>
@@ -5694,7 +6113,9 @@ export class HexSceneController {
       if (!asset) continue;
       uniqueNames.add(asset.name);
       if (asset.name === 'building-townhall') {
-        uniqueNames.add('building-house');
+        const comp = resolveTownhallTerrainComposition(tile, HEX_ASSETS);
+        uniqueNames.add(comp.baseAssetName);
+        uniqueNames.add('unit-house');
         uniqueNames.add('unit-mansion');
         uniqueNames.add('unit-tower');
       } else if (asset.name === 'building-cabin') {
@@ -5731,11 +6152,17 @@ export class HexSceneController {
         Boolean(target) &&
         targetAssetName === 'building-townhall' &&
         (getBuildingLevel(target) >= 3) !== (entry.level >= 3);
+      const townhallTerrainChanged =
+        Boolean(target) &&
+        targetAssetName === 'building-townhall' &&
+        resolveTownhallTerrainComposition(target, HEX_ASSETS).baseAssetName !==
+          entry.baseTerrainAsset;
       if (
         !target ||
         !individualKeys.has(key) ||
         target.structureIndex !== entry.structureIndex ||
-        townhallBaseSwapped
+        townhallBaseSwapped ||
+        townhallTerrainChanged
       ) {
         const hadConstruction = hasHexConstruction(
           { structureIndex: entry.structureIndex },
@@ -5744,6 +6171,14 @@ export class HexSceneController {
         const nowRestoredTerrain =
           Boolean(target) && !hasHexConstruction(target, HEX_ASSETS);
         this.hexesGroup.remove(entry.group);
+        entry.group.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.userData?.ownedGeo && m.geometry) m.geometry.dispose();
+          if (m.userData?.ownedMat && m.material) {
+            if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
+            else m.material.dispose();
+          }
+        });
         this.placedMeshes.delete(key);
         if (animSet.has(key) && (!target || (hadConstruction && nowRestoredTerrain))) {
           const pos = entry.group.position;
@@ -5757,7 +6192,7 @@ export class HexSceneController {
         }
       } else {
         if (target.orientation !== entry.orientation) {
-          entry.group.rotation.y = THREE.MathUtils.degToRad(target.orientation);
+          entry.buildingGroup.rotation.y = THREE.MathUtils.degToRad(target.orientation);
           entry.orientation = target.orientation;
           if (animSet.has(key)) {
             this.popAnims.push({ mesh: entry.group, progress: 0 });
@@ -5787,12 +6222,12 @@ export class HexSceneController {
           entry.modulesSig = nextModulesSig;
 
           if (ownerOrUnderChanged) {
-            this.applyOwnerMaterials(entry.group, nextOwner, nextUnder);
+            this.applyOwnerMaterials(entry.buildingGroup, nextOwner, nextUnder);
           }
 
           if (levelChanged || ownerOrUnderChanged || modulesChanged) {
             if (entry.upgradeGroup) {
-              entry.group.remove(entry.upgradeGroup);
+              entry.buildingGroup.remove(entry.upgradeGroup);
               entry.upgradeGroup = null;
             }
             const assetName = HEX_ASSETS[target.structureIndex]?.name ?? '';
@@ -5804,7 +6239,7 @@ export class HexSceneController {
               nextOwner
             );
             if (nextUpgradeGroup) {
-              entry.group.add(nextUpgradeGroup);
+              entry.buildingGroup.add(nextUpgradeGroup);
               entry.upgradeGroup = nextUpgradeGroup;
             }
           }
@@ -5927,10 +6362,124 @@ export class HexSceneController {
       const template = this.modelCache.get(effectiveModelName);
       if (!template) continue;
 
+      const pos = axialToWorld(tile.q, tile.r);
       const group = new THREE.Group();
+      group.position.set(pos.x, 0, pos.z);
+      group.scale.setScalar(HEX_WORLD_SCALE);
+
+      let buildingGroup: THREE.Group = group;
+      let baseTerrainAsset: string | undefined;
+
+      if (asset.name === 'building-townhall') {
+        const comp = resolveTownhallTerrainComposition(tile, HEX_ASSETS);
+        baseTerrainAsset = comp.baseAssetName;
+
+        // 1. World-aligned base terrain tile (grass/dirt/hill) + natural beveled terrain terrace
+        const terrainSubGroup = new THREE.Group();
+        terrainSubGroup.rotation.y = THREE.MathUtils.degToRad(DEFAULT_ROTATION_DEG);
+
+        const baseTemplate = this.modelCache.get(comp.baseAssetName);
+        if (baseTemplate) {
+          const baseClone = baseTemplate.clone(true);
+          this.applyOwnerMaterials(baseClone, owner, false);
+          if (comp.isHill) {
+            baseClone.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (m.isMesh && m.geometry) {
+                const clonedGeo = m.geometry.clone();
+                const posAttr = clonedGeo.getAttribute('position');
+                if (posAttr) {
+                  for (let vi = 0; vi < posAttr.count; vi++) {
+                    const vy = posAttr.getY(vi);
+                    if (vy > comp.plateauClampYLocal) {
+                      posAttr.setY(vi, comp.plateauClampYLocal);
+                    }
+                  }
+                  posAttr.needsUpdate = true;
+                  clonedGeo.computeVertexNormals();
+                }
+                m.geometry = clonedGeo;
+                m.userData.ownedGeo = true;
+              }
+            });
+          }
+          terrainSubGroup.add(baseClone);
+        }
+
+        // Beveled hexagonal terrain terrace (embedded cleanly into base tile, topped with flat courtyard)
+        const terraceH = Math.max(0.05, comp.terraceTopYLocal - comp.terraceBottomYLocal);
+        const slopeGeo = new THREE.CylinderGeometry(
+          comp.terraceRadiusTopLocal,
+          comp.terraceRadiusBottomLocal,
+          terraceH,
+          6
+        );
+        const slopeMat = new THREE.MeshStandardMaterial({
+          color: comp.terraceSideColorHex,
+          roughness: 0.88,
+          metalness: 0.02,
+          flatShading: true,
+        });
+        const slopeMesh = new THREE.Mesh(slopeGeo, slopeMat);
+        slopeMesh.position.y = comp.terraceBottomYLocal + terraceH * 0.5;
+        slopeMesh.castShadow = this.quality.shadowsEnabled;
+        slopeMesh.receiveShadow = this.quality.shadowsEnabled;
+        slopeMesh.userData.ownedGeo = true;
+        slopeMesh.userData.ownedMat = true;
+        terrainSubGroup.add(slopeMesh);
+
+        const capGeo = new THREE.CylinderGeometry(
+          comp.terraceRadiusTopLocal * 0.992,
+          comp.terraceRadiusTopLocal,
+          0.016,
+          6
+        );
+        const capMat = new THREE.MeshStandardMaterial({
+          color: comp.terraceTopColorHex,
+          roughness: 0.84,
+          metalness: 0.02,
+          flatShading: true,
+        });
+        const capMesh = new THREE.Mesh(capGeo, capMat);
+        capMesh.position.y = comp.terraceTopYLocal - 0.005;
+        capMesh.receiveShadow = this.quality.shadowsEnabled;
+        capMesh.userData.ownedGeo = true;
+        capMesh.userData.ownedMat = true;
+        terrainSubGroup.add(capMesh);
+
+        const courtyardGeo = new THREE.CylinderGeometry(
+          comp.terraceRadiusTopLocal * 0.82,
+          comp.terraceRadiusTopLocal * 0.86,
+          0.012,
+          6
+        );
+        const courtyardMat = new THREE.MeshStandardMaterial({
+          color: comp.terraceRimColorHex,
+          roughness: 0.78,
+          metalness: 0.04,
+          flatShading: true,
+        });
+        const courtyardMesh = new THREE.Mesh(courtyardGeo, courtyardMat);
+        courtyardMesh.position.y = comp.terraceTopYLocal - 0.001;
+        courtyardMesh.receiveShadow = this.quality.shadowsEnabled;
+        courtyardMesh.userData.ownedGeo = true;
+        courtyardMesh.userData.ownedMat = true;
+        terrainSubGroup.add(courtyardMesh);
+
+        group.add(terrainSubGroup);
+
+        // 2. Elevated building container sitting flush atop terraceTopYLocal
+        buildingGroup = new THREE.Group();
+        buildingGroup.position.set(0, comp.terraceTopYLocal, 0);
+        buildingGroup.rotation.y = THREE.MathUtils.degToRad(tile.orientation);
+        group.add(buildingGroup);
+      } else {
+        group.rotation.y = THREE.MathUtils.degToRad(tile.orientation);
+      }
+
       const clone = template.clone(true);
       this.applyOwnerMaterials(clone, owner, isUnder);
-      group.add(clone);
+      buildingGroup.add(clone);
 
       const tileModules = this.getTileModulesList(tile);
       const upgradeGroup = this.buildUpgradeAttachmentGroup(
@@ -5941,17 +6490,14 @@ export class HexSceneController {
         owner
       );
       if (upgradeGroup) {
-        group.add(upgradeGroup);
+        buildingGroup.add(upgradeGroup);
       }
 
-      const pos = axialToWorld(tile.q, tile.r);
-      group.position.set(pos.x, 0, pos.z);
-      group.rotation.y = THREE.MathUtils.degToRad(tile.orientation);
-      group.scale.setScalar(HEX_WORLD_SCALE);
       this.hexesGroup.add(group);
 
       this.placedMeshes.set(key, {
         group,
+        buildingGroup,
         upgradeGroup,
         structureIndex: tile.structureIndex,
         orientation: tile.orientation,
@@ -5959,8 +6505,10 @@ export class HexSceneController {
         underConstruction: isUnder,
         level,
         modulesSig: this.getModulesSig(tile),
+        baseTerrainAsset,
       });
 
+      const burstY = getTileSurfaceYWorld(tile);
       if (conquestSet.has(key)) {
         group.scale.set(
           1.12 * HEX_WORLD_SCALE,
@@ -5969,7 +6517,7 @@ export class HexSceneController {
         );
         this.popAnims.push({ mesh: group, progress: 0 });
         this.spawnConquestWave(pos.x, pos.z);
-        this.spawnParticleBurst(pos.x, TILE_SURFACE_Y + 0.08, pos.z, 0xfbbf24, 12);
+        this.spawnParticleBurst(pos.x, burstY + 0.08, pos.z, 0xfbbf24, 12);
       } else if (animSet.has(key)) {
         group.scale.set(
           1.12 * HEX_WORLD_SCALE,
@@ -5977,8 +6525,14 @@ export class HexSceneController {
           1.12 * HEX_WORLD_SCALE
         );
         this.popAnims.push({ mesh: group, progress: 0 });
-        this.spawnParticleBurst(pos.x, TILE_SURFACE_Y + 0.04, pos.z, 0xfef3c7, 10);
+        this.spawnParticleBurst(pos.x, burstY + 0.04, pos.z, 0xfef3c7, 10);
       }
+    }
+
+    // Re-run bridge auto-orientation sync cleanly once new bridge meshes are placed
+    if (this.lastRoadsRenderParams) {
+      this.lastRoadCitySignature = '';
+      this.syncRoadsAndCities(this.lastRoadsRenderParams);
     }
 
     this.rebuildLivingBuildingAnchors(this.currentWorldState, underSet);
@@ -6083,6 +6637,7 @@ export class HexSceneController {
       const assetName = HEX_ASSETS[tile.structureIndex]?.name ?? '';
       if (!assetName) continue;
       const pos = axialToWorld(tile.q, tile.r);
+      const surfaceY = getTileSurfaceYWorld(tile);
       const rotRad = THREE.MathUtils.degToRad(tile.orientation);
       const cosR = Math.cos(rotRad);
       const sinR = Math.sin(rotRad);
@@ -6099,7 +6654,7 @@ export class HexSceneController {
         const oz = -0.06 * HEX_WORLD_SCALE;
         this.allSmokeAnchors.push({
           x: pos.x + ox * cosR + oz * sinR,
-          y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
+          y: surfaceY + yOff * HEX_WORLD_SCALE,
           z: pos.z - ox * sinR + oz * cosR,
           phase,
           isForge: assetName === 'building-smelter',
@@ -6111,7 +6666,7 @@ export class HexSceneController {
         const oz = 0.1 * HEX_WORLD_SCALE;
         this.allForgeAnchors.push({
           x: pos.x + ox * cosR + oz * sinR,
-          y: TILE_SURFACE_Y + 0.16 * HEX_WORLD_SCALE,
+          y: surfaceY + 0.16 * HEX_WORLD_SCALE,
           z: pos.z - ox * sinR + oz * cosR,
           phase,
           nightOnly: false,
@@ -6125,7 +6680,7 @@ export class HexSceneController {
         const oz = 0.14 * HEX_WORLD_SCALE;
         this.allForgeAnchors.push({
           x: pos.x + ox * cosR + oz * sinR,
-          y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
+          y: surfaceY + yOff * HEX_WORLD_SCALE,
           z: pos.z - ox * sinR + oz * cosR,
           phase,
           nightOnly: true,
@@ -6149,7 +6704,7 @@ export class HexSceneController {
                 : 0xf59e0b;
         this.allBannerAnchors.push({
           x: pos.x,
-          y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
+          y: surfaceY + yOff * HEX_WORLD_SCALE,
           z: pos.z,
           phase,
           colorHex: ownerColor,
@@ -6972,6 +7527,9 @@ export class HexSceneController {
     for (const sm of this.seasonalTerrainMats.values()) {
       addMat(sm);
     }
+    for (const rm of this.roadMaterialByLevel.values()) {
+      materials.add(rm);
+    }
     materials.add(this.nightLanternGlowMat);
     materials.add(this.upgradeStoneMat);
     materials.add(this.upgradeTimberMat);
@@ -7020,6 +7578,11 @@ export class HexSceneController {
       child.geometry?.dispose();
       child.dispose();
     }
+    while (this.roadPiecesGroup.children.length > 0) {
+      const child = this.roadPiecesGroup.children[0] as THREE.InstancedMesh;
+      this.roadPiecesGroup.remove(child);
+      child.dispose();
+    }
     this.springFlowersMesh.dispose();
     this.farmCropStalksMesh.dispose();
     this.farmCropHeadsMesh.dispose();
@@ -7049,6 +7612,8 @@ export class HexSceneController {
     this.rainDrops = [];
     this.terrainInstanceEntries = [];
     this.seasonalTerrainMats.clear();
+    this.roadMaterialByLevel.clear();
+    this.lastRoadsRenderParams = null;
     this.upgradeGeoCache.clear();
     this.ownerMaterialPairs.clear();
     this.terrainSubMeshes.clear();
