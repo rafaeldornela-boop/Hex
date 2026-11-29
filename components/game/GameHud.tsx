@@ -86,9 +86,19 @@ import { UNIT_CATALOG, type UnitEntity, type UnitType } from '@/lib/military-eng
 import { TECH_BY_ID, type TechId } from '@/lib/tech-engine';
 import {
   ROAD_CATALOG,
+  getRoadPavingVisualProfile,
   type RoadLevelDefinition,
+  type RoadPavingStyle,
   type RoadTile,
 } from '@/lib/road-engine';
+
+const ROAD_PAVING_BADGE_CLASSES: Record<RoadPavingStyle, string> = {
+  dirt_trail: 'bg-[#f5ead6] text-[#5c3f1d] border-[#c8a675]',
+  compacted_earth: 'bg-[#efe0cc] text-[#523418] border-[#b38356]',
+  cobblestone: 'bg-slate-200 text-slate-900 border-slate-400',
+  ashlar_stone: 'bg-slate-100 text-slate-950 border-slate-500',
+  imperial_tradeway: 'bg-amber-100 text-amber-950 border-amber-500',
+};
 import type { CityEntity } from '@/lib/city-engine';
 import type { CalendarSnapshot } from '@/lib/calendar-engine';
 import { DAY_PHASE_META, type DayPhaseId } from '@/lib/day-night-engine';
@@ -1257,14 +1267,18 @@ const GameHud = memo(function GameHud({
                           Módulos {selectedBuildingModules.slotsUsed}/{selectedBuildingModules.slotsMax}
                         </span>
                       )}
-                      {selectedRoad && (
-                        <span
-                          data-testid="mobile-road-badge"
-                          className="px-1.5 py-0.5 rounded text-[10px] font-bold leading-none bg-[#efe8d8] text-[#3c3426] border border-[#c8ba9f]"
-                        >
-                          {ROAD_CATALOG[selectedRoad.level].namePt}
-                        </span>
-                      )}
+                      {selectedRoad && (() => {
+                        const paving = getRoadPavingVisualProfile(selectedRoad.level);
+                        return (
+                          <span
+                            data-testid="mobile-road-badge"
+                            title={`${paving.namePt} · ${paving.pavingLabelPt} (custo de tráfego ${paving.trafficCostMultiplier.toFixed(2)}x)`}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none border tabular-nums ${ROAD_PAVING_BADGE_CLASSES[paving.pavingStyle]}`}
+                          >
+                            {paving.namePt} · {paving.trafficCostMultiplier.toFixed(2)}x
+                          </span>
+                        );
+                      })()}
                       {selectedBuildingReport?.districtLabelPt && !isNewBuildInProgress && (
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-bold leading-none bg-sky-100 text-sky-900">
                           {selectedBuildingReport.districtLabelPt}
@@ -2007,14 +2021,18 @@ const GameHud = memo(function GameHud({
                         Módulos {selectedBuildingModules.slotsUsed}/{selectedBuildingModules.slotsMax}
                       </span>
                     )}
-                    {selectedRoad && (
-                      <span
-                        data-testid="desktop-road-badge"
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold leading-none bg-[#efe8d8] text-[#3c3426] border border-[#c8ba9f]"
-                      >
-                        {ROAD_CATALOG[selectedRoad.level].namePt}
-                      </span>
-                    )}
+                    {selectedRoad && (() => {
+                      const paving = getRoadPavingVisualProfile(selectedRoad.level);
+                      return (
+                        <span
+                          data-testid="desktop-road-badge"
+                          title={`Pavimentação: ${paving.pavingLabelPt} · Custo de tráfego ${paving.trafficCostMultiplier.toFixed(2)}x`}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none border tabular-nums ${ROAD_PAVING_BADGE_CLASSES[paving.pavingStyle]}`}
+                        >
+                          {paving.namePt} · {paving.pavingLabelPt} · Tráfego {paving.trafficCostMultiplier.toFixed(2)}x
+                        </span>
+                      );
+                    })()}
                     {selectedBuildingReport?.districtLabelPt && !isNewBuildInProgress && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold leading-none bg-sky-100 text-sky-900">
                         {selectedBuildingReport.districtLabelPt}

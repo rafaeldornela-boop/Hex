@@ -43,6 +43,7 @@ import {
   ROAD_CATALOG,
   ROAD_PIECE_ASSETS,
   computeRoadTerrainPenaltyPct,
+  getRoadPavingVisualProfile,
   resolveBridgeOrientationFromMask,
   resolveRoadPieceForMask,
   type RoadConnectivitySummary,
@@ -1062,6 +1063,10 @@ export class HexSceneController {
   private roadsMesh: THREE.Mesh;
   private roadPiecesGroup = new THREE.Group();
   private roadMaterialByLevel = new Map<RoadLevel, THREE.MeshStandardMaterial>();
+  private roadPavingTexturesByLevel = new Map<
+    RoadLevel,
+    { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture }
+  >();
   private roadModelLoadInFlight = false;
   private lastRoadsRenderParams: {
     roads: RoadMap;
@@ -6774,23 +6779,217 @@ export class HexSceneController {
     oldPenGeo.dispose();
     this.wakeRenderLoop();
   }
+  private getRoadPavingTextures(
+    level: RoadLevel
+  ): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } | null {
+    if (typeof document === 'undefined') return null;
+    const existing = this.roadPavingTexturesByLevel.get(level);
+    if (existing) return existing;
+
+    const profile = getRoadPavingVisualProfile(level);
+    const size = 128;
+    const colorCanvas = document.createElement('canvas');
+    colorCanvas.width = size;
+    colorCanvas.height = size;
+    const cctx = colorCanvas.getContext('2d');
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bctx = bumpCanvas.getContext('2d');
+
+    if (!cctx || !bctx) return null;
+
+    // Base fill
+    cctx.fillStyle = profile.surfaceColorHex;
+    cctx.fillRect(0, 0, size, size);
+    bctx.fillStyle = '#888888';
+    bctx.fillRect(0, 0, size, size);
+
+    // Deterministic micro-grain helper
+    let seed = level * 7919 + 131;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    if (profile.surfacePattern === 'ruts') {
+      // Lv 1 Trilha: sandy earth, organic soft edges, scattered pebbles & faint ruts
+      cctx.fillStyle = profile.edgeColorHex;
+      cctx.globalAlpha = 0.28;
+      cctx.fillRect(0, 0, 14, size);
+      cctx.fillRect(size - 14, 0, 14, size);
+      cctx.globalAlpha = 0.38;
+      cctx.fillStyle = profile.accentColorHex;
+      cctx.fillRect(30, 0, 12, size);
+      cctx.fillRect(size - 42, 0, 12, size);
+      bctx.fillStyle = '#5a5a5a';
+      bctx.fillRect(30, 0, 12, size);
+      bctx.fillRect(size - 42, 0, 12, size);
+      cctx.globalAlpha = 1;
+      for (let i = 0; i < 90; i++) {
+        const px = Math.floor(rand() * size);
+        const py = Math.floor(rand() * size);
+        const pr = 1 + Math.floor(rand() * 2.5);
+        cctx.fillStyle = i % 3 === 0 ? profile.accentColorHex : '#d7b992';
+        cctx.globalAlpha = 0.35;
+        cctx.fillRect(px, py, pr, pr);
+        bctx.fillStyle = i % 2 === 0 ? '#a8a8a8' : '#6c6c6c';
+        bctx.fillRect(px, py, pr, pr);
+      }
+      cctx.globalAlpha = 1;
+    } else if (profile.surfacePattern === 'packed') {
+      // Lv 2 Estrada de Terra: compacted ochre earth, crisp twin wagon tracks & packed gravel
+      cctx.fillStyle = profile.edgeColorHex;
+      cctx.fillRect(0, 0, 10, size);
+      cctx.fillRect(size - 10, 0, 10, size);
+      cctx.fillStyle = profile.accentColorHex;
+      cctx.globalAlpha = 0.55;
+      cctx.fillRect(26, 0, 14, size);
+      cctx.fillRect(size - 40, 0, 14, size);
+      bctx.fillStyle = '#505050';
+      bctx.fillRect(26, 0, 14, size);
+      bctx.fillRect(size - 40, 0, 14, size);
+      cctx.globalAlpha = 1;
+      for (let i = 0; i < 120; i++) {
+        const px = Math.floor(rand() * size);
+        const py = Math.floor(rand() * size);
+        const pr = 1 + Math.floor(rand() * 2);
+        cctx.fillStyle = i % 2 === 0 ? '#c0986d' : profile.accentColorHex;
+        cctx.globalAlpha = 0.32;
+        cctx.fillRect(px, py, pr + 1, pr);
+        bctx.fillStyle = i % 2 === 0 ? '#b4b4b4' : '#666666';
+        bctx.fillRect(px, py, pr + 1, pr);
+      }
+      cctx.globalAlpha = 1;
+    } else if (profile.surfacePattern === 'cobble') {
+      // Lv 3 Estrada Pavimentada: staggered interlocking cobblestone blocks with mortar seams
+      cctx.fillStyle = profile.accentColorHex;
+      cctx.fillRect(0, 0, size, size);
+      bctx.fillStyle = '#363636';
+      bctx.fillRect(0, 0, size, size);
+      const rowH = 16;
+      const colW = 21;
+      for (let row = 0; row < size / rowH; row++) {
+        const offset = (row % 2) * Math.floor(colW / 2);
+        for (let col = -1; col <= Math.ceil(size / colW); col++) {
+          const x = col * colW + offset + 2;
+          const y = row * rowH + 2;
+          const w = colW - 3;
+          const h = rowH - 3;
+          const shade = rand();
+          cctx.fillStyle =
+            shade > 0.66
+              ? '#aebac9'
+              : shade > 0.33
+                ? profile.surfaceColorHex
+                : '#8392a6';
+          cctx.fillRect(x, y, w, h);
+          bctx.fillStyle = shade > 0.5 ? '#d8d8d8' : '#b8b8b8';
+          bctx.fillRect(x, y, w, h);
+        }
+      }
+    } else if (profile.surfacePattern === 'flagstone') {
+      // Lv 4 Grande Estrada: broad dressed ashlar stone slabs with center crown band
+      cctx.fillStyle = profile.accentColorHex;
+      cctx.fillRect(0, 0, size, size);
+      bctx.fillStyle = '#484848';
+      bctx.fillRect(0, 0, size, size);
+      const rowH = 32;
+      const colW = 32;
+      for (let row = 0; row < size / rowH; row++) {
+        const offset = (row % 2) * 16;
+        for (let col = -1; col <= Math.ceil(size / colW); col++) {
+          const x = col * colW + offset + 2;
+          const y = row * rowH + 2;
+          const shade = rand();
+          cctx.fillStyle = shade > 0.5 ? '#dfe6ef' : profile.surfaceColorHex;
+          cctx.fillRect(x, y, colW - 3, rowH - 3);
+          bctx.fillStyle = shade > 0.5 ? '#d2d2d2' : '#c0c0c0';
+          bctx.fillRect(x, y, colW - 3, rowH - 3);
+        }
+      }
+      // Subtle bright centerline ashlar runner
+      cctx.fillStyle = '#eef2f6';
+      cctx.fillRect(56, 0, 16, size);
+      bctx.fillStyle = '#e5e5e5';
+      bctx.fillRect(56, 0, 16, size);
+    } else {
+      // Lv 5 Via Comercial: imperial travertine/marble mosaic with dark slate borders & gold inlay
+      cctx.fillStyle = '#c8ba93';
+      cctx.fillRect(0, 0, size, size);
+      bctx.fillStyle = '#585858';
+      bctx.fillRect(0, 0, size, size);
+      const tileS = 32;
+      for (let row = 0; row < size / tileS; row++) {
+        for (let col = 0; col < size / tileS; col++) {
+          const x = col * tileS + 2;
+          const y = row * tileS + 2;
+          cctx.fillStyle = (row + col) % 2 === 0 ? profile.surfaceColorHex : '#f5ebd0';
+          cctx.fillRect(x, y, tileS - 3, tileS - 3);
+          bctx.fillStyle = '#dcdcdc';
+          bctx.fillRect(x, y, tileS - 3, tileS - 3);
+        }
+      }
+      // Slate borders + imperial golden brass bands
+      cctx.fillStyle = profile.edgeColorHex;
+      cctx.fillRect(0, 0, 10, size);
+      cctx.fillRect(size - 10, 0, 10, size);
+      cctx.fillStyle = profile.accentColorHex;
+      cctx.fillRect(12, 0, 6, size);
+      cctx.fillRect(size - 18, 0, 6, size);
+      cctx.fillRect(60, 0, 8, size);
+      bctx.fillStyle = '#f2f2f2';
+      bctx.fillRect(60, 0, 8, size);
+    }
+
+    const map = new THREE.CanvasTexture(colorCanvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(profile.textureRepeat, profile.textureRepeat);
+    map.anisotropy = this.quality.shadowsEnabled
+      ? Math.min(4, this.renderer.capabilities.getMaxAnisotropy())
+      : 1;
+    map.needsUpdate = true;
+
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.wrapS = THREE.RepeatWrapping;
+    bumpMap.wrapT = THREE.RepeatWrapping;
+    bumpMap.repeat.set(profile.textureRepeat, profile.textureRepeat);
+    bumpMap.needsUpdate = true;
+
+    const pair = { map, bumpMap };
+    this.roadPavingTexturesByLevel.set(level, pair);
+    return pair;
+  }
+
   private getRoadLevelMaterial(
     level: RoadLevel,
     templateMat: THREE.Material | THREE.Material[]
   ): THREE.MeshStandardMaterial {
     let cached = this.roadMaterialByLevel.get(level);
     if (!cached) {
-      const def = ROAD_CATALOG[level];
+      const profile = getRoadPavingVisualProfile(level);
       const base = Array.isArray(templateMat) ? templateMat[0] : templateMat;
       const cloned = (base ? base.clone() : new THREE.MeshStandardMaterial()) as THREE.MeshStandardMaterial;
-      cloned.color = new THREE.Color(def.colorHex);
-      cloned.roughness = Math.max(0.42, 0.88 - level * 0.085);
-      cloned.metalness = level === 5 ? 0.18 : level >= 3 ? 0.07 : 0.02;
+      const textures = this.getRoadPavingTextures(level);
+      if (textures) {
+        cloned.map = textures.map;
+        cloned.bumpMap = textures.bumpMap;
+        cloned.bumpScale = profile.bumpScale;
+        // Neutral white tint so bound paving texture renders at true calibrated albedo
+        cloned.color = new THREE.Color(0xffffff);
+      } else {
+        cloned.color = new THREE.Color(profile.surfaceColorHex);
+      }
+      cloned.roughness = profile.roughness;
+      cloned.metalness = profile.metalness;
       cloned.polygonOffset = true;
       cloned.polygonOffsetFactor = -2;
       cloned.polygonOffsetUnits = -2;
       if ('envMapIntensity' in cloned) {
-        cloned.envMapIntensity = 0.25;
+        cloned.envMapIntensity = level >= 4 ? 0.35 : 0.25;
       }
       this.roadMaterialByLevel.set(level, cloned);
       cached = cloned;
@@ -7326,6 +7525,28 @@ export class HexSceneController {
           );
         }
 
+        // Lv 1-2 unpaved wheel-rut tracks so Trilha & Estrada de Terra read clearly from strategy height
+        if (def.visual.hasWheelRuts) {
+          const rutOffset = laneHalfW * 0.44;
+          const rutHalfW = (node.level === 2 ? 0.022 : 0.017) * HEX_WORLD_SCALE;
+          const segLenRut = dist * 0.51;
+          const exR = center.x + ux * segLenRut;
+          const ezR = center.z + uz * segLenRut;
+          const yRut = topSurfaceY + 0.004 * HEX_WORLD_SCALE;
+          for (const side of [-1, 1]) {
+            const ox = px * rutOffset * side;
+            const oz = pz * rutOffset * side;
+            pushColorQuad(
+              center.x + ox - px * rutHalfW, center.z + oz - pz * rutHalfW,
+              exR + ox - px * rutHalfW, ezR + oz - pz * rutHalfW,
+              exR + ox + px * rutHalfW, ezR + oz + pz * rutHalfW,
+              center.x + ox + px * rutHalfW, center.z + oz + pz * rutHalfW,
+              yRut,
+              def.visual.accentColorHex
+            );
+          }
+        }
+
         // Lv 3-5 raised stone curbs along road flanks
         if (def.visual.hasCurb) {
           const midX = center.x + ux * (dist * 0.29);
@@ -7355,9 +7576,32 @@ export class HexSceneController {
           );
         }
 
-        // Lv 4 center stone crown strip so Grande Estrada visually bridges Lv 3 Pavimentada and Lv 5 Via Comercial
-        if (node.level === 4) {
-          const cw4 = 0.034 * HEX_WORLD_SCALE;
+        // Lv 4-5 dressed stone side walkways inset inside curbs
+        if (def.visual.hasSideWalkways) {
+          const walkOffset = laneHalfW * 0.86;
+          const walkHalfW = 0.024 * HEX_WORLD_SCALE;
+          const segLenW = dist * 0.51;
+          const exW = center.x + ux * segLenW;
+          const ezW = center.z + uz * segLenW;
+          const yWalk = topSurfaceY + 0.004 * HEX_WORLD_SCALE;
+          const walkColor = node.level === 5 ? '#e7dec3' : '#e2e8f0';
+          for (const side of [-1, 1]) {
+            const ox = px * walkOffset * side;
+            const oz = pz * walkOffset * side;
+            pushColorQuad(
+              center.x + ox - px * walkHalfW, center.z + oz - pz * walkHalfW,
+              exW + ox - px * walkHalfW, ezW + oz - pz * walkHalfW,
+              exW + ox + px * walkHalfW, ezW + oz + pz * walkHalfW,
+              center.x + ox + px * walkHalfW, center.z + oz + pz * walkHalfW,
+              yWalk,
+              walkColor
+            );
+          }
+        }
+
+        // Lv 4-5 center masonry crown strip driven by RoadVisualSpec.hasCenterCrown
+        if (def.visual.hasCenterCrown) {
+          const cw4 = (node.level === 5 ? 0.044 : 0.034) * HEX_WORLD_SCALE;
           const segLen4 = dist * 0.51;
           const ex4 = center.x + ux * segLen4;
           const ez4 = center.z + uz * segLen4;
@@ -7367,7 +7611,7 @@ export class HexSceneController {
             ex4 + px * cw4, ez4 + pz * cw4,
             center.x + px * cw4, center.z + pz * cw4,
             topSurfaceY + 0.005 * HEX_WORLD_SCALE,
-            '#e7e5e4'
+            node.level === 5 ? '#f5ebd0' : '#e7e5e4'
           );
         }
 
@@ -9614,6 +9858,11 @@ export class HexSceneController {
     this.rainDrops = [];
     this.terrainInstanceEntries = [];
     this.seasonalTerrainMats.clear();
+    for (const pair of this.roadPavingTexturesByLevel.values()) {
+      pair.map.dispose();
+      pair.bumpMap.dispose();
+    }
+    this.roadPavingTexturesByLevel.clear();
     this.roadMaterialByLevel.clear();
     this.lastRoadsRenderParams = null;
     this.upgradeGeoCache.clear();
