@@ -52,6 +52,7 @@ import {
   evaluateHexFortification,
   evaluateUnitSupply,
   getReachableUnitCoords,
+  getStructureObservationRange,
   getUnitAt,
   isAdjacentCoord,
   repairDamagedTileRecord,
@@ -91,6 +92,7 @@ import {
   advanceResearchProgress,
   chooseResearchDoctrine,
   createInitialResearchState,
+  getTechModifiers,
   normalizeChosenDoctrines,
   selectActiveTech,
   TECH_BY_ID,
@@ -100,6 +102,24 @@ import {
   type TechDoctrineOptionId,
   type TechId,
 } from './tech-engine';
+import { MIN_KINGDOM_POPULATION } from './population-engine';
+import {
+  advanceExplorationTurn,
+  bootstrapExplorationFromWorld,
+  createInitialExplorationState,
+  evaluateExploration,
+  getHexVisibility,
+  normalizeExplorationState,
+  revealCoordsAndNeighbors,
+  startExploration,
+  type ActiveExplorer,
+  type ClaimedDiscovery,
+  type DiscoveryReward,
+  type ExplorationEvaluation,
+  type ExplorationEvent,
+  type ExplorationState,
+  type HexVisibility,
+} from './exploration-engine';
 import {
   GAME_RUNTIME_CONFIG,
   isAutonomousAiEnabled,
@@ -283,6 +303,7 @@ export interface KingdomState {
   interfactionTrade?: InterfactionTradeState;
   damagedHexes?: Record<string, DamagedHexRecord>;
   victoryState?: PersistedVictoryState;
+  exploration: ExplorationState;
 }
 
 export function getUnderConstructionKeys(state: KingdomState): Set<string> {
@@ -748,6 +769,7 @@ export function createStarterKingdomState(
     interfactionTrade: createInitialInterfactionTradeState(),
     damagedHexes: {},
     victoryState: createInitialVictoryState(generated.factions),
+    exploration: bootstrapExplorationFromWorld(generated.worldState, 'player'),
   };
 }
 
@@ -778,7 +800,247 @@ export function createSandboxKingdomState(): KingdomState {
     interfactionTrade: createInitialInterfactionTradeState(),
     damagedHexes: {},
     victoryState: createInitialVictoryState(initialFactions),
+    exploration: createInitialExplorationState(),
   };
+}
+
+export function getKingdomExplorationState(state: KingdomState): ExplorationState {
+  if (state.exploration && Array.isArray(state.exploration.revealedKeys)) {
+    return state.exploration;
+  }
+  return Object.keys(state.worldState.hexes).length > 0
+    ? bootstrapExplorationFromWorld(state.worldState, 'player')
+    : createInitialExplorationState();
+}
+
+export function getKingdomHexVisibility(
+  state: KingdomState,
+  q: number,
+  r: number
+): HexVisibility {
+  return getHexVisibility(getKingdomExplorationState(state), state.worldState, q, r, 'player');
+}
+
+/**
+ * Computes the structural observation range bonus for exploration by reusing
+ * military-engine's getStructureObservationRange() as the single source of truth.
+ * Excludes techMods.watchtowerRangeBonus when already counted by evaluateExploration().
+ */
+export function getKingdomObservationRangeBonus(
+  state: KingdomState,
+  assets: HexAssetEntry[]
+): number {
+  const underKeys = getUnderConstructionKeys(state);
+  const techMods = getTechModifiers(state.research.unlocked, state.research.chosenDoctrines);
+  let maxBonus = 0;
+
+  for (const [key, tile] of Object.entries(state.worldState.hexes)) {
+    if (tile.owner !== 'player') continue;
+    if (underKeys.has(key)) continue;
+    const assetName = assets[tile.structureIndex]?.name ?? '';
+    const structureRange = getStructureObservationRange({
+      tile,
+      assetName,
+      unlockedTechs: state.research.unlocked,
+      chosenDoctrines: state.research.chosenDoctrines,
+    });
+    if (structureRange <= 0) continue;
+
+    const includesTechWatchtowerBonus =
+      assetName === 'building-tower' ||
+      assetName === 'unit-wall-tower' ||
+      assetName === 'building-castle';
+    const structuralRange =
+      structureRange - (includesTechWatchtowerBonus ? techMods.watchtowerRangeBonus : 0);
+    const bonus = Math.max(1, Math.min(4, structuralRange - 1));
+    if (bonus > maxBonus) {
+      maxBonus = bonus;
+    }
+  }
+
+  return maxBonus;
+}
+
+export function getKingdomExplorationRangeSummary(
+  state: KingdomState,
+  assets: HexAssetEntry[]
+): {
+  baseRange: number;
+  techAndDoctrineBonus: number;
+  observationBonus: number;
+  temporaryBonus: number;
+  temporaryTurnsRemaining: number;
+  effectiveRange: number;
+} {
+  const exploration = getKingdomExplorationState(state);
+  const techMods = getTechModifiers(state.research.unlocked, state.research.chosenDoctrines);
+  const techAndDoctrineBonus = techMods.explorationRangeBonus + techMods.watchtowerRangeBonus;
+  const observationBonus = getKingdomObservationRangeBonus(state, assets);
+  const temporaryTurnsRemaining = Math.max(0, exploration.rangeBonusTurnsRemaining);
+  const temporaryBonus = temporaryTurnsRemaining > 0 ? Math.max(0, exploration.rangeBonus) : 0;
+  const baseRange = 2;
+
+  return {
+    baseRange,
+    techAndDoctrineBonus,
+    observationBonus,
+    temporaryBonus,
+    temporaryTurnsRemaining,
+    effectiveRange: baseRange + techAndDoctrineBonus + observationBonus + temporaryBonus,
+  };
+}
+
+export function evaluateExplorationInKingdom(
+  state: KingdomState,
+  q: number,
+  r: number,
+  assets: HexAssetEntry[]
+): ExplorationEvaluation {
+  const exploration = getKingdomExplorationState(state);
+  const watchtowerRangeBonus = getKingdomObservationRangeBonus(state, assets);
+  return evaluateExploration({
+    exploration,
+    worldState: state.worldState,
+    q,
+    r,
+    unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
+    watchtowerRangeBonus,
+    availableGold: state.worldState.cash,
+    availableFood: state.resources.food,
+  });
+}
+
+export function startExplorationInKingdom(
+  state: KingdomState,
+  q: number,
+  r: number,
+  assets: HexAssetEntry[]
+): {
+  nextState: KingdomState;
+  started: boolean;
+  check: ExplorationEvaluation;
+  explorer: ActiveExplorer | null;
+  messagePt: string;
+} {
+  const exploration = getKingdomExplorationState(state);
+  const watchtowerRangeBonus = getKingdomObservationRangeBonus(state, assets);
+  const res = startExploration({
+    exploration,
+    worldState: state.worldState,
+    q,
+    r,
+    unlockedTechs: state.research.unlocked,
+    chosenDoctrines: state.research.chosenDoctrines,
+    watchtowerRangeBonus,
+    availableGold: state.worldState.cash,
+    availableFood: state.resources.food,
+  });
+
+  if (!res.started || !res.explorer) {
+    return {
+      nextState: state,
+      started: false,
+      check: res.check,
+      explorer: null,
+      messagePt: res.check.reason ?? 'Não é possível iniciar expedição neste hexágono.',
+    };
+  }
+
+  const nextState: KingdomState = {
+    ...state,
+    worldState: {
+      ...state.worldState,
+      cash: Math.max(0, Math.round(state.worldState.cash - res.check.goldCost)),
+    },
+    resources: {
+      ...state.resources,
+      food: Math.max(0, Math.round(state.resources.food - res.check.foodCost)),
+    },
+    exploration: res.nextExploration,
+  };
+
+  return {
+    nextState,
+    started: true,
+    check: res.check,
+    explorer: res.explorer,
+    messagePt: `Expedição enviada para (${q}, ${r}) · ${res.check.turnsRequired} ${
+      res.check.turnsRequired === 1 ? 'turno' : 'turnos'
+    } (-$${res.check.goldCost}, -${res.check.foodCost} comida).`,
+  };
+}
+
+function formatExplorationOutcomeSummaryPt(params: {
+  discoveries: ClaimedDiscovery[];
+  event: ExplorationEvent | null;
+  newlyRevealedCount: number;
+  rewardsApplied: DiscoveryReward;
+}): string | null {
+  const { discoveries, event, newlyRevealedCount, rewardsApplied } = params;
+  if (discoveries.length === 0 && !event && newlyRevealedCount === 0) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (discoveries.length > 0) {
+    parts.push(`Descoberta: ${discoveries[0].namePt}`);
+  }
+
+  if (event) {
+    switch (event.kind) {
+      case 'friendly_natives':
+        parts.push('Nativos amigáveis compartilharam suprimentos');
+        break;
+      case 'resource_cache':
+        parts.push('Recursos encontrados em depósito esquecido');
+        break;
+      case 'ancient_map':
+        parts.push('Mapa ancestral (+1 alcance por 3 turnos)');
+        break;
+      case 'lost_party':
+        parts.push('Equipamento perdido na expedição');
+        break;
+      case 'ambush':
+        parts.push('Emboscada selvagem na expedição');
+        break;
+      case 'nothing':
+        if (discoveries.length === 0 && newlyRevealedCount > 0) {
+          parts.push(
+            `Território revelado (${newlyRevealedCount} ${
+              newlyRevealedCount === 1 ? 'hex' : 'hexes'
+            })`
+          );
+        }
+        break;
+    }
+  } else if (discoveries.length === 0 && newlyRevealedCount > 0) {
+    parts.push(
+      `Território revelado (${newlyRevealedCount} ${
+        newlyRevealedCount === 1 ? 'hex' : 'hexes'
+      })`
+    );
+  }
+
+  const rewardBits: string[] = [];
+  if (rewardsApplied.gold) rewardBits.push(`+$${rewardsApplied.gold}`);
+  if (rewardsApplied.food) rewardBits.push(`+${rewardsApplied.food} comida`);
+  if (rewardsApplied.wood) rewardBits.push(`+${rewardsApplied.wood} madeira`);
+  if (rewardsApplied.ore) rewardBits.push(`+${rewardsApplied.ore} minério`);
+  if (rewardsApplied.science) rewardBits.push(`+${rewardsApplied.science} ciência`);
+
+  const riskBits: string[] = [];
+  if (event?.riskCost?.gold) riskBits.push(`-$${event.riskCost.gold}`);
+  if (event?.riskCost?.population) riskBits.push(`-${event.riskCost.population} pop`);
+
+  if (rewardBits.length > 0) {
+    parts.push(rewardBits.join(', '));
+  }
+  if (riskBits.length > 0) {
+    parts.push(riskBits.join(', '));
+  }
+
+  return parts.length > 0 ? `${parts.join(' · ')}.` : null;
 }
 
 export function getKingdomEconomy(
@@ -2165,6 +2427,12 @@ export function commandUnitInKingdom(
     nextCities = citySync.cities;
   }
 
+  const nextExploration = combat.capturedHex
+    ? revealCoordsAndNeighbors(getKingdomExplorationState(state), nextWorld, [
+        { q: to.q, r: to.r },
+      ]).nextState
+    : getKingdomExplorationState(state);
+
   const nextState: KingdomState = {
     ...state,
     worldState: nextWorld,
@@ -2177,6 +2445,7 @@ export function commandUnitInKingdom(
     diplomacyByFactionId: conflictDip.nextMap,
     interfactionTrade: nextTrade,
     damagedHexes: nextDamagedHexes,
+    exploration: nextExploration,
   };
 
   return {
@@ -3161,6 +3430,7 @@ function advanceDiplomacyTurnStep(params: {
   tradeState: InterfactionTradeState;
   turn: number;
   underConstructionKeys: Set<string>;
+  autonomousAiEnabled: boolean;
 }): {
   nextMap: Record<string, FactionDiplomacyState>;
   nextFactions: FactionState[];
@@ -3180,6 +3450,7 @@ function advanceDiplomacyTurnStep(params: {
     preTurnFactions,
     turn,
     underConstructionKeys,
+    autonomousAiEnabled,
   } = params;
 
   let nextGold = params.playerGold;
@@ -3193,88 +3464,90 @@ function advanceDiplomacyTurnStep(params: {
     resources: { ...f.resources },
   }));
 
-  // 1. Handle AI-initiated hostilities or tile captures from processKingdomTurn
-  for (const conqueredKey of conqueredByAiKeys) {
-    const tile = worldState.hexes[conqueredKey];
-    if (!tile) continue;
-    const outcome = createConflictDamageForTile({
-      tile,
-      assets,
-      captured: true,
-      battleIntensity: 1.0,
-      turn,
-      defenderHasWallsOrEngineering: playerUnlockedTechs.includes('engineering'),
-    });
-    if (outcome.damagePct > 0) {
-      nextDamaged[conqueredKey] = {
-        key: conqueredKey,
-        q: tile.q,
-        r: tile.r,
-        damagePct: outcome.damagePct,
-        productionPenaltyPct: outcome.productionPenaltyPct,
-        defensePenalty: outcome.defensePenalty,
-        turnsRemaining: Math.max(2, Math.ceil(outcome.damagePct / 12)),
-        repairCost: outcome.repairCost,
-        reasonPt: outcome.summaryPt,
-        lastConflictTurn: turn,
-      };
-    }
-    const disrupted = disruptRoutesNearCoord(
-      nextTrade,
-      { q: tile.q, r: tile.r },
-      2,
-      2,
-      'Ataque rival próximo às rotas comerciais.'
-    );
-    nextTrade = disrupted.nextTradeState;
-
-    const tileOwner = tile.owner ?? 'neutral';
-    if (tileOwner !== 'player' && tileOwner !== 'neutral' && nextMap[tileOwner]) {
-      const reg = registerConflictInDiplomacyMap({
-        diplomacyMap: nextMap,
-        factions: workingFactions,
-        targetFactionId: tileOwner,
+  // 1. Autonomous AI decisions & AI-initiated hostilities (only when autonomousAiEnabled === true)
+  if (autonomousAiEnabled) {
+    for (const conqueredKey of conqueredByAiKeys) {
+      const tile = worldState.hexes[conqueredKey];
+      if (!tile) continue;
+      const outcome = createConflictDamageForTile({
+        tile,
+        assets,
+        captured: true,
+        battleIntensity: 1.0,
         turn,
-        attackerSide: 'faction',
-        reasonPt: 'Ofensiva militar rival capturou território do jogador.',
+        defenderHasWallsOrEngineering: playerUnlockedTechs.includes('engineering'),
       });
-      Object.assign(nextMap, reg.nextMap);
-      nextTrade = embargoFactionRoutes(
+      if (outcome.damagePct > 0) {
+        nextDamaged[conqueredKey] = {
+          key: conqueredKey,
+          q: tile.q,
+          r: tile.r,
+          damagePct: outcome.damagePct,
+          productionPenaltyPct: outcome.productionPenaltyPct,
+          defensePenalty: outcome.defensePenalty,
+          turnsRemaining: Math.max(2, Math.ceil(outcome.damagePct / 12)),
+          repairCost: outcome.repairCost,
+          reasonPt: outcome.summaryPt,
+          lastConflictTurn: turn,
+        };
+      }
+      const disrupted = disruptRoutesNearCoord(
         nextTrade,
-        tileOwner,
-        true,
-        'Ofensiva armada interrompeu intercâmbio comercial.'
+        { q: tile.q, r: tile.r },
+        2,
+        2,
+        'Ataque rival próximo às rotas comerciais.'
       );
-    }
-  }
+      nextTrade = disrupted.nextTradeState;
 
-  // Detect any faction that switched to hostile in faction-engine without conquest
-  for (const faction of workingFactions) {
-    const prevF = preTurnFactions.find((pf) => pf.id === faction.id);
-    const curDip = nextMap[faction.id];
-    if (!curDip) continue;
-    if (faction.relation === 'hostile' && prevF?.relation !== 'hostile' && !curDip.atWar) {
-      let flipped: FactionDiplomacyState = {
-        ...curDip,
-        atWar: true,
-        conflictCount: curDip.conflictCount + 1,
-        turnsSinceLastConflict: 0,
-        trustScore: Math.min(curDip.trustScore - 20, -38),
-        treaties: {
-          ...curDip.treaties,
-          peaceTreatyTurns: 0,
-          truceTurnsRemaining: 0,
-          nonAggressionTurns: 0,
-          tradePact: false,
-          alliance: false,
-          embargoActive: true,
-        },
-        lastStanceReasonPt: `${faction.namePt} rompeu a paz após tensões fronteiriças.`,
-      };
-      flipped = appendDiplomacyHistory(flipped, turn, 'Facção iniciou hostilidades', -20);
-      nextMap[faction.id] = recalculateFactionStance(flipped);
-      nextTrade = embargoFactionRoutes(nextTrade, faction.id, true);
-      messagesPt.push(`${faction.namePt} declarou hostilidades!`);
+      const tileOwner = tile.owner ?? 'neutral';
+      if (tileOwner !== 'player' && tileOwner !== 'neutral' && nextMap[tileOwner]) {
+        const reg = registerConflictInDiplomacyMap({
+          diplomacyMap: nextMap,
+          factions: workingFactions,
+          targetFactionId: tileOwner,
+          turn,
+          attackerSide: 'faction',
+          reasonPt: 'Ofensiva militar rival capturou território do jogador.',
+        });
+        Object.assign(nextMap, reg.nextMap);
+        nextTrade = embargoFactionRoutes(
+          nextTrade,
+          tileOwner,
+          true,
+          'Ofensiva armada interrompeu intercâmbio comercial.'
+        );
+      }
+    }
+
+    // Detect any faction that switched to hostile in faction-engine without conquest
+    for (const faction of workingFactions) {
+      const prevF = preTurnFactions.find((pf) => pf.id === faction.id);
+      const curDip = nextMap[faction.id];
+      if (!curDip) continue;
+      if (faction.relation === 'hostile' && prevF?.relation !== 'hostile' && !curDip.atWar) {
+        let flipped: FactionDiplomacyState = {
+          ...curDip,
+          atWar: true,
+          conflictCount: curDip.conflictCount + 1,
+          turnsSinceLastConflict: 0,
+          trustScore: Math.min(curDip.trustScore - 20, -38),
+          treaties: {
+            ...curDip.treaties,
+            peaceTreatyTurns: 0,
+            truceTurnsRemaining: 0,
+            nonAggressionTurns: 0,
+            tradePact: false,
+            alliance: false,
+            embargoActive: true,
+          },
+          lastStanceReasonPt: `${faction.namePt} rompeu a paz após tensões fronteiriças.`,
+        };
+        flipped = appendDiplomacyHistory(flipped, turn, 'Facção iniciou hostilidades', -20);
+        nextMap[faction.id] = recalculateFactionStance(flipped);
+        nextTrade = embargoFactionRoutes(nextTrade, faction.id, true);
+        messagesPt.push(`${faction.namePt} declarou hostilidades!`);
+      }
     }
   }
 
@@ -3289,7 +3562,8 @@ function advanceDiplomacyTurnStep(params: {
   );
   const playerTotal = playerPower.attackPower + playerPower.defensePower;
 
-  // 2. Per-faction geopolitical update, treaties, reparations, and trade goodwill
+  // 2. World & player diplomatic turn settlement (always runs for treaties, reparations & trade goodwill;
+  //    autonomous AI geopolitical drift & alliance abandonment only run when autonomousAiEnabled === true)
   for (let i = 0; i < workingFactions.length; i++) {
     const faction = workingFactions[i];
     const current = nextMap[faction.id];
@@ -3310,7 +3584,7 @@ function advanceDiplomacyTurnStep(params: {
 
     let treaties = { ...current.treaties };
 
-    // War reparations settlement
+    // War reparations settlement (always ticks & settles on turn advance)
     if (treaties.reparationsTurnsRemaining > 0 && treaties.warReparationsPerTurn > 0) {
       const amount = treaties.warReparationsPerTurn;
       if (treaties.reparationsDirection === 'player_receives') {
@@ -3329,41 +3603,49 @@ function advanceDiplomacyTurnStep(params: {
       }
     }
 
-    // Tick treaties countdown
+    // Tick treaties countdown (always progresses with turns)
     if (treaties.peaceTreatyTurns > 0) treaties.peaceTreatyTurns -= 1;
     if (treaties.nonAggressionTurns > 0) treaties.nonAggressionTurns -= 1;
     if (treaties.truceTurnsRemaining > 0) treaties.truceTurnsRemaining -= 1;
 
+    // Player-driven trade & treaty goodwill (always active)
     const tradeGain = goodwillGainByFactionId[faction.id] ?? 0;
     const pactGain = treaties.tradePact ? 1 : 0;
     const allianceGain = treaties.alliance ? 2 : 0;
     const peaceGain = treaties.peaceTreatyTurns > 0 || treaties.nonAggressionTurns > 0 ? 1 : 0;
 
-    // Border friction creates gentle downward drift when heavily crowded without non-aggression
+    // Autonomous AI geopolitical posture drift (only when autonomousAiEnabled === true)
     const borderDrift =
-      border.borderFrictionScore <= -14 && treaties.nonAggressionTurns === 0 ? -1 : 0;
-    // Military superiority intimidates expansionist hostiles gently or breeds caution if way stronger
+      autonomousAiEnabled &&
+      border.borderFrictionScore <= -14 &&
+      treaties.nonAggressionTurns === 0
+        ? -1
+        : 0;
     const powerDrift =
-      faction.personality === 'expansionist' && militaryBalanceDelta > 20 && !current.atWar
+      autonomousAiEnabled &&
+      faction.personality === 'expansionist' &&
+      militaryBalanceDelta > 20 &&
+      !current.atWar
         ? 1
         : 0;
-    // War exhaustion reduces hostility very gradually after no new skirmish or sustains tension while warring
-    const conflictDecay = current.atWar ? -1 : 1;
+    const warEscalationDrift = autonomousAiEnabled && current.atWar ? -1 : 0;
+    const conflictDecay = current.atWar ? 0 : 1;
 
-    const deltaTrust = tradeGain + pactGain + allianceGain + peaceGain + borderDrift + powerDrift + (current.atWar ? -1 : 0);
+    const deltaTrust =
+      tradeGain + pactGain + allianceGain + peaceGain + borderDrift + powerDrift + warEscalationDrift;
     const nextBetrayal = Math.min(0, current.betrayalPenalty + 1);
     const nextTradeGoodwill = Math.min(35, current.tradeGoodwillScore + tradeGain);
 
-    // Check alliance abandonment risk if trust collapses below threshold
+    // Autonomous alliance abandonment risk only runs when autonomous AI is enabled
     let nextAlliance = treaties.alliance;
     let reasonPt = current.lastStanceReasonPt;
-    if (nextAlliance && current.trustScore + deltaTrust < 25) {
+    if (autonomousAiEnabled && nextAlliance && current.trustScore + deltaTrust < 25) {
       nextAlliance = false;
       messagesPt.push(`Aliança com ${faction.namePt} foi desfeita por perda de confiança.`);
       reasonPt = 'Aliança dissolvida após deterioração da confiança mútua.';
     } else if (tradeGain > 0) {
       reasonPt = `Comércio contínuo reforçou confiança (+${tradeGain}).`;
-    } else if (border.nearCapitalCount > 0 && border.borderFrictionScore <= -12) {
+    } else if (autonomousAiEnabled && border.nearCapitalCount > 0 && border.borderFrictionScore <= -12) {
       reasonPt = 'Expansão próxima à capital gera atrito fronteiriço.';
     }
 
@@ -3428,9 +3710,7 @@ export function advanceKingdomTurn(
   const working = state;
 
   const preDipMap = getDiplomacyMapForState(working);
-  const preFactions = aiEnabled
-    ? syncFactionsFromDiplomacy(working.factions, preDipMap)
-    : working.factions;
+  const preFactions = syncFactionsFromDiplomacy(working.factions, preDipMap);
   const cleanActiveEffects = (working.activeEffects ?? []).filter(
     (e) => e.id !== 'eff-war-damage-sync'
   );
@@ -3445,14 +3725,16 @@ export function advanceKingdomTurn(
     factions: preFactions,
     diplomacyByFactionId: preDipMap,
     activeEffects: cleanActiveEffects,
+    exploration: getKingdomExplorationState(working),
   };
 
+  // Phase 1: Core player & world turn processing (autonomous rival faction expansion/combat gated inside processKingdomTurn)
   const baseResult = processKingdomTurn(workingWithEffects, assets, {
     autonomousAiEnabled: aiEnabled,
   });
-  const capturedFromPlayerKeys = baseResult.conqueredByAiKeys.filter((k) =>
-    preTurnPlayerKeys.has(k)
-  );
+  const capturedFromPlayerKeys = aiEnabled
+    ? baseResult.conqueredByAiKeys.filter((k) => preTurnPlayerKeys.has(k))
+    : [];
   let nextState: KingdomState = {
     ...baseResult.nextState,
     // Strip transient war-damage aggregator so saved activeEffects never accumulates duplicates
@@ -3465,10 +3747,113 @@ export function advanceKingdomTurn(
     damagedHexes: working.damagedHexes ?? {},
     victoryState:
       working.victoryState ?? createInitialVictoryState(baseResult.nextState.factions),
+    exploration: getKingdomExplorationState(working),
   };
 
   const underKeys = getUnderConstructionKeys(nextState);
   const roadConn = getKingdomRoadSummary(nextState, assets);
+
+  // Phase 2: Exploration turn progression (always belongs to player)
+  const incorporatedCoords: AxialCoord[] = [];
+  for (const key of baseResult.incorporatedKeys) {
+    const tile = nextState.worldState.hexes[key];
+    if (tile) incorporatedCoords.push({ q: tile.q, r: tile.r });
+  }
+  const revealInc = revealCoordsAndNeighbors(
+    nextState.exploration,
+    nextState.worldState,
+    incorporatedCoords
+  );
+  const expStep = advanceExplorationTurn({
+    exploration: revealInc.nextState,
+    worldState: nextState.worldState,
+    turn: nextState.turn,
+    unlockedTechs: nextState.research.unlocked,
+  });
+
+  const newlyRevealedSet = new Set<string>(revealInc.newlyRevealedKeys);
+  for (const coord of expStep.newlyRevealed) {
+    newlyRevealedSet.add(hexKey(coord.q, coord.r));
+  }
+  const newlyRevealedKeys = Array.from(newlyRevealedSet);
+
+  let completedTech = baseResult.completedTech;
+  const expRewards = expStep.rewardsApplied ?? {};
+  const expRiskCost = expStep.event?.riskCost;
+  const hasExplorationDelta =
+    Boolean(expRewards.gold) ||
+    Boolean(expRewards.food) ||
+    Boolean(expRewards.wood) ||
+    Boolean(expRewards.ore) ||
+    Boolean(expRewards.science) ||
+    Boolean(expRiskCost?.gold) ||
+    Boolean(expRiskCost?.population);
+
+  if (hasExplorationDelta) {
+    const econForExpCaps = getKingdomEconomy(nextState, assets);
+    const clampToStorage = (curr: number, delta: number, cap: number) =>
+      Math.min(Math.max(0, cap), Math.max(0, Math.round((Number.isFinite(curr) ? curr : 0) + delta)));
+
+    const goldDelta = (expRewards.gold ?? 0) - (expRiskCost?.gold ?? 0);
+    const nextCashAfterExp = Math.max(
+      0,
+      Math.round((Number.isFinite(nextState.worldState.cash) ? nextState.worldState.cash : 0) + goldDelta)
+    );
+
+    const scienceReward = Math.max(0, Math.round(expRewards.science ?? 0));
+    let nextResearch = nextState.research;
+    if (scienceReward > 0) {
+      const bonusResearchStep = advanceResearchProgress(nextState.research, scienceReward);
+      nextResearch = bonusResearchStep.nextResearch;
+      if (!completedTech && bonusResearchStep.completedTech) {
+        completedTech = bonusResearchStep.completedTech;
+      }
+    }
+
+    const popLoss = Math.max(0, Math.round(expRiskCost?.population ?? 0));
+    const nextPopulationAfterExp =
+      popLoss > 0
+        ? Math.max(MIN_KINGDOM_POPULATION, Math.round(nextState.population - popLoss))
+        : nextState.population;
+
+    nextState = {
+      ...nextState,
+      worldState: {
+        ...nextState.worldState,
+        cash: nextCashAfterExp,
+      },
+      resources: {
+        ...nextState.resources,
+        food: expRewards.food
+          ? clampToStorage(nextState.resources.food, expRewards.food, econForExpCaps.storageCaps.food)
+          : nextState.resources.food,
+        wood: expRewards.wood
+          ? clampToStorage(nextState.resources.wood, expRewards.wood, econForExpCaps.storageCaps.wood)
+          : nextState.resources.wood,
+        ore: expRewards.ore
+          ? clampToStorage(nextState.resources.ore, expRewards.ore, econForExpCaps.storageCaps.ore)
+          : nextState.resources.ore,
+        science:
+          (Number.isFinite(nextState.resources.science) ? nextState.resources.science : 0) +
+          scienceReward,
+      },
+      population: nextPopulationAfterExp,
+      research: nextResearch,
+      exploration: expStep.nextState,
+    };
+  } else {
+    nextState = {
+      ...nextState,
+      exploration: expStep.nextState,
+    };
+  }
+
+  const explorationOutcomePt = formatExplorationOutcomeSummaryPt({
+    discoveries: expStep.discoveries,
+    event: expStep.event,
+    newlyRevealedCount: expStep.newlyRevealed.length,
+    rewardsApplied: expRewards,
+  });
 
   // Build owner lookup for military logistics & damage recovery
   const dipCtx = buildDiplomacyTradeContextMap(preDipMap, nextState.factions);
@@ -3535,76 +3920,72 @@ export function advanceKingdomTurn(
     damagedHexes: recoveredDamagedHexes,
   };
 
-  let tradeStepSummaryPt: string | null = null;
-  let dipMessagesPt: string[] = [];
-  let effectiveDipMap = preDipMap;
+  // Phase 3: Player/world international trade settlement (ALWAYS runs, independent of autonomous AI toggle)
+  const econForCaps = getKingdomEconomy(nextState, assets);
+  const tradeStep = advanceInterfactionTradeTurn({
+    tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
+    worldState: nextState.worldState,
+    assets,
+    units: nextState.units,
+    playerGold: nextState.worldState.cash,
+    playerResources: nextState.resources,
+    playerCaps: econForCaps.storageCaps,
+    factions: nextState.factions,
+    unlockedTechs: nextState.research.unlocked,
+    currentTurn: nextState.turn,
+    diplomacyByFactionId: dipCtx,
+    underConstructionKeys: underKeys,
+    roadConnectivity: econForCaps.roadConnectivity,
+    roads: nextState.roads ?? {},
+    season: nextState.calendar.season,
+    weather: nextState.climateWeather,
+  });
+  const tradeStepSummaryPt = tradeStep.nextTradeState.lastTurnSummaryPt ?? null;
 
-  if (aiEnabled) {
-    // Interfaction Trade: Settle international routes
-    const econForCaps = getKingdomEconomy(nextState, assets);
-    const tradeStep = advanceInterfactionTradeTurn({
-      tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
-      worldState: nextState.worldState,
-      assets,
-      units: nextState.units,
-      playerGold: nextState.worldState.cash,
-      playerResources: nextState.resources,
-      playerCaps: econForCaps.storageCaps,
-      factions: nextState.factions,
-      unlockedTechs: nextState.research.unlocked,
-      currentTurn: nextState.turn,
-      diplomacyByFactionId: dipCtx,
-      underConstructionKeys: underKeys,
-      roadConnectivity: econForCaps.roadConnectivity,
-      roads: nextState.roads ?? {},
-      season: nextState.calendar.season,
-      weather: nextState.climateWeather,
-    });
-    tradeStepSummaryPt = tradeStep.nextTradeState.lastTurnSummaryPt ?? null;
+  nextState = {
+    ...nextState,
+    interfactionTrade: tradeStep.nextTradeState,
+    resources: tradeStep.nextPlayerResources,
+    worldState: {
+      ...nextState.worldState,
+      cash: tradeStep.nextPlayerGold,
+    },
+    factions: tradeStep.nextFactions,
+  };
 
-    nextState = {
-      ...nextState,
-      interfactionTrade: tradeStep.nextTradeState,
-      resources: tradeStep.nextPlayerResources,
-      worldState: {
-        ...nextState.worldState,
-        cash: tradeStep.nextPlayerGold,
-      },
-      factions: tradeStep.nextFactions,
-    };
+  // Phase 4: World diplomacy settlement (treaties, reparations, goodwill always run)
+  //          + Autonomous AI diplomatic reactions (gated by autonomousAiEnabled)
+  const dipStep = advanceDiplomacyTurnStep({
+    worldState: nextState.worldState,
+    assets,
+    units: nextState.units,
+    playerUnlockedTechs: nextState.research.unlocked,
+    playerGold: nextState.worldState.cash,
+    factions: nextState.factions,
+    diplomacyMap: preDipMap,
+    goodwillGainByFactionId: tradeStep.goodwillGainByFactionId,
+    conqueredByAiKeys: capturedFromPlayerKeys,
+    preTurnFactions: preFactions,
+    damagedHexes: nextState.damagedHexes ?? {},
+    tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
+    turn: nextState.turn,
+    underConstructionKeys: underKeys,
+    autonomousAiEnabled: aiEnabled,
+  });
+  const dipMessagesPt = dipStep.messagesPt;
+  const effectiveDipMap = dipStep.nextMap;
 
-    // Diplomacy 2.0: Reparations, AI aggression sync, border pressure & trust updates
-    const dipStep = advanceDiplomacyTurnStep({
-      worldState: nextState.worldState,
-      assets,
-      units: nextState.units,
-      playerUnlockedTechs: nextState.research.unlocked,
-      playerGold: nextState.worldState.cash,
-      factions: nextState.factions,
-      diplomacyMap: preDipMap,
-      goodwillGainByFactionId: tradeStep.goodwillGainByFactionId,
-      conqueredByAiKeys: capturedFromPlayerKeys,
-      preTurnFactions: preFactions,
-      damagedHexes: nextState.damagedHexes ?? {},
-      tradeState: nextState.interfactionTrade ?? createInitialInterfactionTradeState(),
-      turn: nextState.turn,
-      underConstructionKeys: underKeys,
-    });
-    dipMessagesPt = dipStep.messagesPt;
-    effectiveDipMap = dipStep.nextMap;
-
-    nextState = {
-      ...nextState,
-      diplomacyByFactionId: dipStep.nextMap,
-      factions: dipStep.nextFactions,
-      worldState: {
-        ...nextState.worldState,
-        cash: dipStep.nextPlayerGold,
-      },
-      damagedHexes: dipStep.nextDamagedHexes,
-      interfactionTrade: dipStep.nextTradeState,
-    };
-  }
+  nextState = {
+    ...nextState,
+    diplomacyByFactionId: dipStep.nextMap,
+    factions: dipStep.nextFactions,
+    worldState: {
+      ...nextState.worldState,
+      cash: dipStep.nextPlayerGold,
+    },
+    damagedHexes: dipStep.nextDamagedHexes,
+    interfactionTrade: dipStep.nextTradeState,
+  };
 
   // Victory / Defeat Evaluation with turn streak progression
   const finalEcon = getKingdomEconomy(nextState, assets);
@@ -3646,6 +4027,9 @@ export function advanceKingdomTurn(
   });
 
   const extraHeadlines: string[] = [];
+  if (explorationOutcomePt) {
+    extraHeadlines.push(explorationOutcomePt);
+  }
   if (tradeStepSummaryPt) {
     extraHeadlines.push(tradeStepSummaryPt);
   }
@@ -3674,8 +4058,14 @@ export function advanceKingdomTurn(
 
   return {
     ...baseResult,
+    completedTech,
     nextState,
     headlinePt: combinedHeadline,
+    explorationEvent: expStep.event,
+    explorationDiscoveries: expStep.discoveries,
+    newlyRevealedKeys,
+    explorationRewardsApplied: expRewards,
+    explorationOutcomePt,
   };
 }
 
@@ -3714,6 +4104,7 @@ export function serializeKingdomState(state: KingdomState): string {
     interfactionTrade: state.interfactionTrade ?? createInitialInterfactionTradeState(),
     damagedHexes: state.damagedHexes ?? {},
     victoryState: state.victoryState ?? createInitialVictoryState(state.factions),
+    exploration: getKingdomExplorationState(state),
   });
 }
 
@@ -3877,6 +4268,7 @@ export function deserializeKingdomState(
     const interfactionTrade = normalizeInterfactionTradeState(parsed.interfactionTrade);
     const damagedHexes = normalizeDamagedHexesRecord(parsed.damagedHexes);
     const victoryState = normalizeVictoryState(parsed.victoryState, syncedFactions);
+    const exploration = normalizeExplorationState(parsed.exploration, worldState, 'player');
     const cleanEffects = activeEffects.filter((e) => e.id !== 'eff-war-damage-sync');
 
     return {
@@ -3926,6 +4318,7 @@ export function deserializeKingdomState(
       interfactionTrade,
       damagedHexes,
       victoryState,
+      exploration,
     };
   } catch {
     return null;

@@ -182,7 +182,10 @@ export function bootstrapExplorationFromWorld(
       const coord = getTileCoord(tile);
       const neighbors = getAxialNeighbors(coord.q, coord.r);
       for (const n of neighbors) {
-        revealed.add(hexKey(n.q, n.r));
+        const nKey = hexKey(n.q, n.r);
+        if (tiles[nKey]) {
+          revealed.add(nKey);
+        }
       }
     }
   }
@@ -225,7 +228,12 @@ export function getHexVisibility(
     return 'unknown';
   }
 
-  if (tile?.owner && tile.owner !== 'none' && tile.owner !== actorId) {
+  if (
+    tile?.owner &&
+    tile.owner !== 'none' &&
+    tile.owner !== 'neutral' &&
+    tile.owner !== actorId
+  ) {
     return 'foreign';
   }
 
@@ -259,11 +267,24 @@ export function evaluateExploration(params: {
   const tiles = getTiles(worldState);
   const tile = tiles[targetKey];
 
-  // Base range is 2, extended by techs, frontier watchtowers/observatories, and active maps
+  // Base range is 2, extended by techs, doctrines, frontier watchtowers/observatories, and active maps
   const techMods = getTechModifiers(unlockedTechs, chosenDoctrines);
   const techRangeBonus = techMods.explorationRangeBonus + techMods.watchtowerRangeBonus;
   const tempRangeBonus = exploration.rangeBonusTurnsRemaining > 0 ? exploration.rangeBonus : 0;
   const effectiveRange = 2 + techRangeBonus + tempRangeBonus + Math.max(0, Math.round(watchtowerRangeBonus));
+
+  // Rule 0: Target must exist inside the generated world map (never allow ghost hexes)
+  if (!tile) {
+    return {
+      canExplore: false,
+      reason: 'Coordenada fora dos limites do mapa.',
+      distance: 0,
+      effectiveRange,
+      goldCost: 0,
+      foodCost: 0,
+      turnsRequired: 0,
+    };
+  }
 
   // Rule 5: Cannot explore already revealed or player-owned hex
   if (exploration.revealedKeys.includes(targetKey)) {
@@ -306,9 +327,8 @@ export function evaluateExploration(params: {
     };
   }
 
-  // Find minimum distance to any revealed hex
+  // Find minimum distance to any valid revealed hex
   let minDistance = Infinity;
-  let hasAdjacentRevealed = false;
 
   for (const revealedKey of exploration.revealedKeys) {
     const revTile = tiles[revealedKey];
@@ -317,31 +337,14 @@ export function evaluateExploration(params: {
       if (d < minDistance) {
         minDistance = d;
       }
-      if (d === 1) {
-        hasAdjacentRevealed = true;
-      }
     }
   }
 
   if (minDistance === Infinity) {
     minDistance = 1;
-    hasAdjacentRevealed = true;
   }
 
-  // Rule 1: Must be adjacent to at least one revealed hex (distance = 1)
-  if (!hasAdjacentRevealed) {
-    return {
-      canExplore: false,
-      reason: 'O alvo deve ser adjacente a uma área já revelada.',
-      distance: minDistance,
-      effectiveRange,
-      goldCost: 0,
-      foodCost: 0,
-      turnsRequired: 0,
-    };
-  }
-
-  // Rule 2: Minimum distance to revealed area <= effectiveRange
+  // Rule 1 & 2: Minimum distance to revealed area must be within effectiveRange
   if (minDistance > effectiveRange) {
     return {
       canExplore: false,
@@ -402,6 +405,8 @@ export function startExploration(params: {
   q: number;
   r: number;
   unlockedTechs?: TechId[];
+  chosenDoctrines?: Partial<Record<TechDoctrineGroupId, TechDoctrineOptionId>>;
+  watchtowerRangeBonus?: number;
   availableGold?: number;
   availableFood?: number;
 }): {
@@ -410,7 +415,17 @@ export function startExploration(params: {
   check: ExplorationEvaluation;
   explorer: ActiveExplorer | null;
 } {
-  const check = evaluateExploration(params);
+  const check = evaluateExploration({
+    exploration: params.exploration,
+    worldState: params.worldState,
+    q: params.q,
+    r: params.r,
+    unlockedTechs: params.unlockedTechs,
+    chosenDoctrines: params.chosenDoctrines,
+    watchtowerRangeBonus: params.watchtowerRangeBonus,
+    availableGold: params.availableGold,
+    availableFood: params.availableFood,
+  });
   if (!check.canExplore) {
     return {
       nextExploration: params.exploration,
@@ -482,6 +497,7 @@ export function advanceExplorationTurn(params: {
   const aggregatedRewards: DiscoveryReward = {};
 
   const remainingExplorers: ActiveExplorer[] = [];
+  const claimedIds = new Set(exploration.claimedDiscoveries.map((d) => d.id));
 
   for (const explorer of exploration.activeExplorers) {
     const nextTurns = explorer.turnsRemaining - 1;
@@ -493,23 +509,26 @@ export function advanceExplorationTurn(params: {
       continue;
     }
 
-    // Explorer completed mission!
+    // Explorer completed mission! Guard against invalid/off-map target coordinates.
     const target = explorer.targetCoord;
     const targetKey = hexKey(target.q, target.r);
+    const tile = tiles[targetKey];
+    if (!tile) {
+      continue;
+    }
     newlyRevealedMap.set(targetKey, target);
 
-    // Reveal 6 axial neighbors
+    // Reveal valid in-map axial neighbors only (never create ghost hex keys)
     const neighbors = getAxialNeighbors(target.q, target.r);
     for (const n of neighbors) {
       const nKey = hexKey(n.q, n.r);
-      newlyRevealedMap.set(nKey, n);
+      if (tiles[nKey]) {
+        newlyRevealedMap.set(nKey, n);
+      }
     }
 
     // Check discoveries on target hex
-    const tile = tiles[targetKey];
-    const claimedIds = new Set(exploration.claimedDiscoveries.map((d) => d.id));
-
-    if (tile && isValidRareFeatureType(tile.rareFeature) && tile.rareFeature !== 'none') {
+    if (isValidRareFeatureType(tile.rareFeature) && tile.rareFeature !== 'none') {
       const featureId = `rare_${tile.rareFeature}_${targetKey}`;
       if (!claimedIds.has(featureId)) {
         const rareDiscovery = mapRareFeatureToDiscovery(tile.rareFeature, target);
@@ -698,6 +717,157 @@ function applyReward(target: DiscoveryReward, reward?: DiscoveryReward) {
   if (reward.food) target.food = (target.food ?? 0) + reward.food;
   if (reward.wood) target.wood = (target.wood ?? 0) + reward.wood;
   if (reward.ore) target.ore = (target.ore ?? 0) + reward.ore;
+}
+
+export function revealCoordsAndNeighbors(
+  exploration: ExplorationState,
+  worldState: HexWorldState,
+  coords: AxialCoord[]
+): { nextState: ExplorationState; newlyRevealedKeys: string[] } {
+  if (coords.length === 0) {
+    return { nextState: exploration, newlyRevealedKeys: [] };
+  }
+  const tiles = getTiles(worldState);
+  const revealed = new Set(exploration.revealedKeys);
+  const newlyRevealedKeys: string[] = [];
+
+  for (const coord of coords) {
+    const key = hexKey(coord.q, coord.r);
+    if (tiles[key] && !revealed.has(key)) {
+      revealed.add(key);
+      newlyRevealedKeys.push(key);
+    }
+    for (const n of getAxialNeighbors(coord.q, coord.r)) {
+      const nKey = hexKey(n.q, n.r);
+      if (tiles[nKey] && !revealed.has(nKey)) {
+        revealed.add(nKey);
+        newlyRevealedKeys.push(nKey);
+      }
+    }
+  }
+
+  if (newlyRevealedKeys.length === 0) {
+    return { nextState: exploration, newlyRevealedKeys };
+  }
+
+  return {
+    nextState: {
+      ...exploration,
+      revealedKeys: Array.from(revealed),
+    },
+    newlyRevealedKeys,
+  };
+}
+
+export function normalizeExplorationState(
+  raw: unknown,
+  worldState: HexWorldState,
+  actorId: string = 'player'
+): ExplorationState {
+  const tiles = getTiles(worldState);
+  const hasWorldTiles = Object.keys(tiles).length > 0;
+  if (!raw || typeof raw !== 'object') {
+    return hasWorldTiles
+      ? bootstrapExplorationFromWorld(worldState, actorId)
+      : createInitialExplorationState();
+  }
+
+  const parsed = raw as Partial<ExplorationState>;
+  if (!Array.isArray(parsed.revealedKeys)) {
+    return hasWorldTiles
+      ? bootstrapExplorationFromWorld(worldState, actorId)
+      : createInitialExplorationState();
+  }
+
+  const revealed = new Set<string>();
+  for (const key of parsed.revealedKeys) {
+    if (typeof key === 'string' && (!hasWorldTiles || Boolean(tiles[key]))) {
+      revealed.add(key);
+    }
+  }
+
+  // Ensure every tile owned by the actor (and its valid in-map neighbors) is revealed
+  if (hasWorldTiles) {
+    for (const [key, tile] of Object.entries(tiles)) {
+      if (tile.owner === actorId) {
+        revealed.add(key);
+        const coord = getTileCoord(tile);
+        for (const n of getAxialNeighbors(coord.q, coord.r)) {
+          const nKey = hexKey(n.q, n.r);
+          if (tiles[nKey]) {
+            revealed.add(nKey);
+          }
+        }
+      }
+    }
+  }
+
+  const claimedDiscoveries: ClaimedDiscovery[] = Array.isArray(parsed.claimedDiscoveries)
+    ? parsed.claimedDiscoveries.filter(
+        (d): d is ClaimedDiscovery =>
+          Boolean(d) &&
+          typeof d.id === 'string' &&
+          typeof d.namePt === 'string' &&
+          typeof d.descriptionPt === 'string' &&
+          Boolean(d.coord) &&
+          typeof d.coord.q === 'number' &&
+          typeof d.coord.r === 'number'
+      )
+    : [];
+
+  const activeExplorers: ActiveExplorer[] = Array.isArray(parsed.activeExplorers)
+    ? parsed.activeExplorers
+        .filter(
+          (e): e is ActiveExplorer =>
+            Boolean(e) &&
+            typeof e.id === 'number' &&
+            Boolean(e.targetCoord) &&
+            typeof e.targetCoord.q === 'number' &&
+            typeof e.targetCoord.r === 'number' &&
+            Boolean(e.originCoord) &&
+            typeof e.originCoord.q === 'number' &&
+            typeof e.originCoord.r === 'number' &&
+            typeof e.turnsRemaining === 'number' &&
+            e.turnsRemaining > 0 &&
+            (!hasWorldTiles || Boolean(tiles[hexKey(e.targetCoord.q, e.targetCoord.r)]))
+        )
+        .map((e) => ({
+          id: Math.max(1, Math.round(e.id)),
+          targetCoord: { q: Math.round(e.targetCoord.q), r: Math.round(e.targetCoord.r) },
+          originCoord: { q: Math.round(e.originCoord.q), r: Math.round(e.originCoord.r) },
+          turnsRemaining: Math.max(1, Math.round(e.turnsRemaining)),
+          totalTurns:
+            typeof e.totalTurns === 'number' && e.totalTurns >= 1
+              ? Math.round(e.totalTurns)
+              : Math.max(1, Math.round(e.turnsRemaining)),
+        }))
+    : [];
+
+  const maxExplorerId = activeExplorers.reduce((max, e) => Math.max(max, e.id), 0);
+  const nextExplorerId =
+    typeof parsed.nextExplorerId === 'number' && parsed.nextExplorerId > maxExplorerId
+      ? Math.round(parsed.nextExplorerId)
+      : maxExplorerId + 1;
+
+  return {
+    revealedKeys: Array.from(revealed),
+    claimedDiscoveries,
+    activeExplorers,
+    nextExplorerId,
+    rangeBonus:
+      typeof parsed.rangeBonus === 'number' && Number.isFinite(parsed.rangeBonus)
+        ? Math.max(0, Math.round(parsed.rangeBonus))
+        : 0,
+    rangeBonusTurnsRemaining:
+      typeof parsed.rangeBonusTurnsRemaining === 'number' &&
+      Number.isFinite(parsed.rangeBonusTurnsRemaining)
+        ? Math.max(0, Math.round(parsed.rangeBonusTurnsRemaining))
+        : 0,
+    explorationCount:
+      typeof parsed.explorationCount === 'number' && Number.isFinite(parsed.explorationCount)
+        ? Math.max(0, Math.round(parsed.explorationCount))
+        : 0,
+  };
 }
 
 export function serializeExplorationState(state: ExplorationState): string {

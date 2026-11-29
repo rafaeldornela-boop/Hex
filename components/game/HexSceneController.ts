@@ -63,6 +63,11 @@ import {
   type ClimateWeatherId,
 } from '@/lib/season-engine';
 import {
+  getHexVisibility,
+  type ExplorationState,
+  type HexVisibility,
+} from '@/lib/exploration-engine';
+import {
   getBuildingLevel,
   getBuildingUpgradeTier,
 } from '@/lib/building-upgrade-engine';
@@ -408,17 +413,23 @@ function buildTerritoryPerimeterGeometry(
   outerR: number,
   innerR: number,
   y: number,
-  targetOwner: HexOwner = 'player'
+  targetOwner: HexOwner = 'player',
+  visibleFilter?: (q: number, r: number) => boolean
 ): THREE.BufferGeometry {
   const positions: number[] = [];
 
   for (const tile of Object.values(state.hexes)) {
     if (tile.owner !== targetOwner) continue;
+    if (visibleFilter && !visibleFilter(tile.q, tile.r)) continue;
     const center = axialToWorld(tile.q, tile.r);
     for (let edge = 0; edge < 6; edge++) {
       const dir = AXIAL_DIRECTIONS[edge];
       const nKey = hexKey(tile.q + dir.q, tile.r + dir.r);
-      if (state.hexes[nKey]?.owner !== targetOwner) {
+      const nTile = state.hexes[nKey];
+      const neighborMatches =
+        nTile?.owner === targetOwner &&
+        (!visibleFilter || visibleFilter(nTile.q, nTile.r));
+      if (!neighborMatches) {
         appendHexEdgeQuad(positions, center.x, center.z, y, edge, outerR, innerR);
       }
     }
@@ -1101,9 +1112,22 @@ export class HexSceneController {
   private lastRoadCitySignature = '';
   private unitsGroup = new THREE.Group();
   private unitTargetOverlayMesh: THREE.Mesh;
+  private lastUnitsSyncArgs: {
+    units: UnitEntity[];
+    commandSource: AxialCoord | null;
+    validTargets: AxialCoord[];
+  } | null = null;
   private conquestRingGeo: THREE.BufferGeometry;
   private conquestWaves: ConquestWaveEntry[] = [];
   private commandValidTargets = new Set<string>();
+
+  // Exploration & Fog of War (single instanced shroud + revealed frontier & expedition target rings)
+  private currentExploration: ExplorationState | null = null;
+  private lastExplorationSignature = '';
+  private fogOfWarCapacity = 2400;
+  private fogOfWarMesh: THREE.InstancedMesh;
+  private exploredOutlineMesh: THREE.Mesh;
+  private explorerTargetOverlayMesh: THREE.Mesh;
 
   // Selector cursor (supports both desktop hover and explicit touch selection)
   private selectorGroup = new THREE.Group();
@@ -1507,6 +1531,61 @@ export class HexSceneController {
     this.azureLeagueBorderMesh = new THREE.Mesh(new THREE.BufferGeometry(), azureBorderMat);
     this.azureLeagueBorderMesh.frustumCulled = false;
     this.scene.add(this.azureLeagueBorderMesh);
+
+    // Fog of War & Exploration overlays (1 instanced draw call for all unknown hexes + crisp rings)
+    const fogGeo = new THREE.CylinderGeometry(
+      HEX_OUTER_RADIUS * 1.022,
+      HEX_OUTER_RADIUS * 1.032,
+      0.34 * HEX_WORLD_SCALE,
+      6
+    );
+    fogGeo.rotateY(Math.PI / 6);
+    const fogMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.94,
+      metalness: 0.02,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: true,
+    });
+    this.fogOfWarMesh = new THREE.InstancedMesh(fogGeo, fogMat, this.fogOfWarCapacity);
+    this.fogOfWarMesh.count = 0;
+    this.fogOfWarMesh.frustumCulled = false;
+    this.fogOfWarMesh.renderOrder = 4;
+    this.scene.add(this.fogOfWarMesh);
+
+    const exploredOutlineMat = new THREE.MeshBasicMaterial({
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.exploredOutlineMesh = new THREE.Mesh(new THREE.BufferGeometry(), exploredOutlineMat);
+    this.exploredOutlineMesh.frustumCulled = false;
+    this.scene.add(this.exploredOutlineMesh);
+
+    const explorerTargetMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.explorerTargetOverlayMesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      explorerTargetMat
+    );
+    this.explorerTargetOverlayMesh.frustumCulled = false;
+    this.explorerTargetOverlayMesh.renderOrder = 5;
+    this.scene.add(this.explorerTargetOverlayMesh);
 
     this.influenceOverlayMat = new THREE.MeshBasicMaterial({
       color: 0x2dd4bf,
@@ -2999,12 +3078,159 @@ export class HexSceneController {
     oldInfluence.dispose();
   }
 
+  private getTileVisibilityForScene(
+    state: HexWorldState,
+    q: number,
+    r: number
+  ): HexVisibility {
+    if (!this.currentExploration) {
+      const tile = state.hexes[hexKey(q, r)];
+      if (tile?.owner === 'player') return 'owned';
+      if (tile?.owner && tile.owner !== 'neutral' && tile.owner !== 'none') return 'foreign';
+      return 'explored';
+    }
+    return getHexVisibility(this.currentExploration, state, q, r, 'player');
+  }
+
+  private computeExplorationSignature(
+    exploration: ExplorationState,
+    state: HexWorldState
+  ): string {
+    let keyHash = 0;
+    for (let i = 0; i < exploration.revealedKeys.length; i++) {
+      const s = exploration.revealedKeys[i]!;
+      for (let j = 0; j < s.length; j++) {
+        keyHash = ((keyHash << 5) - keyHash + s.charCodeAt(j)) | 0;
+      }
+    }
+    const expPart = exploration.activeExplorers
+      .map((e) => `${e.id}:${e.targetCoord.q},${e.targetCoord.r}:${e.turnsRemaining}`)
+      .join('|');
+    return `${Object.keys(state.hexes).length}:${exploration.revealedKeys.length}:${keyHash}:${expPart}`;
+  }
+
+  public syncExplorationVisibility(exploration: ExplorationState) {
+    this.currentExploration = exploration;
+    const sig = this.computeExplorationSignature(exploration, this.currentWorldState);
+    if (sig === this.lastExplorationSignature) return;
+    this.lastExplorationSignature = sig;
+
+    this.rebuildExplorationOverlays(this.currentWorldState);
+    this.rebuildTerritoryOverlays(this.currentWorldState);
+    if (this.lastUnitsSyncArgs) {
+      this.syncUnits(
+        this.lastUnitsSyncArgs.units,
+        this.lastUnitsSyncArgs.commandSource,
+        this.lastUnitsSyncArgs.validTargets
+      );
+    }
+    this.wakeRenderLoop();
+  }
+
+  private rebuildExplorationOverlays(state: HexWorldState) {
+    const exploration = this.currentExploration;
+    if (!exploration) {
+      this.fogOfWarMesh.count = 0;
+      this.fogOfWarMesh.visible = false;
+      this.fogOfWarMesh.instanceMatrix.needsUpdate = true;
+      const oldExpOut = this.exploredOutlineMesh.geometry;
+      this.exploredOutlineMesh.geometry = new THREE.BufferGeometry();
+      oldExpOut.dispose();
+      const oldExpTarget = this.explorerTargetOverlayMesh.geometry;
+      this.explorerTargetOverlayMesh.geometry = new THREE.BufferGeometry();
+      oldExpTarget.dispose();
+      for (const entry of this.placedMeshes.values()) {
+        entry.group.visible = true;
+      }
+      return;
+    }
+
+    const revealedSet = new Set(exploration.revealedKeys);
+    const exploredNeutralKeys: string[] = [];
+    let fogIdx = 0;
+
+    for (const [key, tile] of Object.entries(state.hexes)) {
+      const vis = this.getTileVisibilityForScene(state, tile.q, tile.r);
+      const placed = this.placedMeshes.get(key);
+      if (placed) {
+        placed.group.visible = vis !== 'unknown';
+      }
+
+      if (vis === 'unknown') {
+        if (fogIdx < this.fogOfWarCapacity) {
+          const pos = axialToWorld(tile.q, tile.r);
+          const surfaceY = getTileSurfaceYWorld(tile);
+          const terrainBonusY =
+            tile.terrainType === 'mountain'
+              ? 0.24 * HEX_WORLD_SCALE
+              : tile.terrainType === 'forest'
+                ? 0.14 * HEX_WORLD_SCALE
+                : 0.06 * HEX_WORLD_SCALE;
+          const jitter = (((tile.q * 19 + tile.r * 31) % 7) + 7) % 7;
+          const capY = surfaceY + terrainBonusY + (0.12 + jitter * 0.008) * HEX_WORLD_SCALE;
+          _dummy.position.set(pos.x, capY, pos.z);
+          _dummy.rotation.set(0, 0, 0);
+          _dummy.scale.set(1, 1 + jitter * 0.04, 1);
+          _dummy.updateMatrix();
+          this.fogOfWarMesh.setMatrixAt(fogIdx, _dummy.matrix);
+          const fogPalette = [0x26323b, 0x2a3741, 0x2f3d48, 0x243038];
+          this.fogOfWarMesh.setColorAt(fogIdx, _colorTmp.setHex(fogPalette[jitter % fogPalette.length]!));
+          fogIdx++;
+        }
+      } else if (vis === 'explored') {
+        exploredNeutralKeys.push(key);
+      }
+    }
+
+    // Ensure any placed mesh whose tile was checked stays synced
+    for (const [key, entry] of this.placedMeshes.entries()) {
+      const tile = state.hexes[key];
+      if (!tile) continue;
+      entry.group.visible = tile.owner === 'player' || revealedSet.has(key);
+    }
+
+    this.fogOfWarMesh.count = fogIdx;
+    this.fogOfWarMesh.visible = fogIdx > 0;
+    this.fogOfWarMesh.instanceMatrix.needsUpdate = true;
+    if (this.fogOfWarMesh.instanceColor) {
+      this.fogOfWarMesh.instanceColor.needsUpdate = true;
+    }
+
+    const oldExploredGeo = this.exploredOutlineMesh.geometry;
+    this.exploredOutlineMesh.geometry = buildCoordRingOverlayGeometry(
+      state,
+      exploredNeutralKeys,
+      HEX_OUTER_RADIUS * 0.99,
+      HEX_OUTER_RADIUS * 0.945,
+      0.012,
+      0.024
+    );
+    oldExploredGeo.dispose();
+
+    const targetKeys = exploration.activeExplorers.map((e) =>
+      hexKey(e.targetCoord.q, e.targetCoord.r)
+    );
+    const oldTargetGeo = this.explorerTargetOverlayMesh.geometry;
+    this.explorerTargetOverlayMesh.geometry = buildCoordRingOverlayGeometry(
+      state,
+      targetKeys,
+      HEX_OUTER_RADIUS * 0.96,
+      HEX_OUTER_RADIUS * 0.78,
+      0.42 * HEX_WORLD_SCALE,
+      0.42 * HEX_WORLD_SCALE
+    );
+    oldTargetGeo.dispose();
+  }
+
   private rebuildTerritoryOverlays(state: HexWorldState) {
     const oldTrim = this.territoryTrimMesh.geometry;
     const oldBorder = this.territoryBorderMesh.geometry;
     const oldIronBorder = this.ironClanBorderMesh.geometry;
     const oldAzureBorder = this.azureLeagueBorderMesh.geometry;
     const oldFertile = this.fertileOverlayMesh.geometry;
+    const isRevealedForForeign = this.currentExploration
+      ? (q: number, r: number) => this.getTileVisibilityForScene(state, q, r) !== 'unknown'
+      : undefined;
 
     this.territoryTrimMesh.geometry = buildTerritoryPerimeterGeometry(
       state,
@@ -3025,14 +3251,16 @@ export class HexSceneController {
       HEX_OUTER_RADIUS * 1.005,
       HEX_OUTER_RADIUS * 0.89,
       TILE_SURFACE_Y + 0.018,
-      'iron_clan'
+      'iron_clan',
+      isRevealedForForeign
     );
     this.azureLeagueBorderMesh.geometry = buildTerritoryPerimeterGeometry(
       state,
       HEX_OUTER_RADIUS * 1.005,
       HEX_OUTER_RADIUS * 0.89,
       TILE_SURFACE_Y + 0.018,
-      'azure_league'
+      'azure_league',
+      isRevealedForForeign
     );
     this.rebuildExpansionOverlays(state);
     this.fertileOverlayMesh.geometry = buildFertileFurrowsGeometry(state);
@@ -3068,6 +3296,9 @@ export class HexSceneController {
 
     const gemGeo = new THREE.OctahedronGeometry(0.068 * HEX_WORLD_SCALE, 0);
     for (const tile of Object.values(state.hexes)) {
+      if (this.getTileVisibilityForScene(state, tile.q, tile.r) === 'unknown') {
+        continue;
+      }
       const strategic = getStrategicRegionInfo(tile.q, tile.r, tile);
       if (strategic.rareFeature === 'none') continue;
 
@@ -8596,6 +8827,7 @@ export class HexSceneController {
     commandSource: AxialCoord | null = null,
     validTargets: AxialCoord[] = []
   ) {
+    this.lastUnitsSyncArgs = { units, commandSource, validTargets };
     // Update command target rings
     this.commandValidTargets = new Set(validTargets.map((c) => hexKey(c.q, c.r)));
     const oldTargetGeo = this.unitTargetOverlayMesh.geometry;
@@ -8638,6 +8870,12 @@ export class HexSceneController {
 
     for (const unit of units) {
       if (unit.hp <= 0) continue;
+      if (
+        unit.owner !== 'player' &&
+        this.getTileVisibilityForScene(this.currentWorldState, unit.q, unit.r) === 'unknown'
+      ) {
+        continue;
+      }
       seenUnitIds.add(unit.id);
       const unitGroup = new THREE.Group();
       unitGroup.scale.setScalar(HEX_WORLD_SCALE);
@@ -9491,6 +9729,13 @@ export class HexSceneController {
       this.syncRoadsAndCities(this.lastRoadsRenderParams);
     }
 
+    if (this.currentExploration) {
+      this.lastExplorationSignature = this.computeExplorationSignature(
+        this.currentExploration,
+        this.currentWorldState
+      );
+      this.rebuildExplorationOverlays(this.currentWorldState);
+    }
     this.rebuildLivingBuildingAnchors(this.currentWorldState, underSet);
     this.wakeRenderLoop();
   }
@@ -10642,6 +10887,7 @@ export class HexSceneController {
     this.lightPoolsMesh.dispose();
     this.lightPoolTexture.dispose();
     this.particlesMesh.dispose();
+    this.fogOfWarMesh.dispose();
     this.livingWorld.dispose();
     this.roadLampPoolAnchors = [];
     this.cityLampPoolAnchors = [];

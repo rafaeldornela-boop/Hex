@@ -8,11 +8,14 @@ import {
   Check,
   CloudRain,
   Coins,
+  Compass,
+  Eye,
   Flag,
   FlaskConical,
   Hammer,
   Handshake,
   Lock,
+  MapPin,
   Moon,
   Route,
   Scale,
@@ -31,7 +34,21 @@ import {
 import { getBuildingDefinition } from '@/lib/buildings-catalog';
 import type { TurnProductionBreakdown, KingdomStageInfo } from '@/lib/economy-engine';
 import { countFactionTerritory } from '@/lib/faction-engine';
-import { isAutonomousAiEnabled, type KingdomState } from '@/lib/kingdom-engine';
+import {
+  getKingdomExplorationState,
+  getKingdomHexVisibility,
+  isAutonomousAiEnabled,
+  type KingdomState,
+} from '@/lib/kingdom-engine';
+import {
+  evaluateExploration,
+  type DiscoveryKind,
+  type ExplorationEvaluation,
+  type HexVisibility,
+} from '@/lib/exploration-engine';
+import type { AxialCoord } from '@/lib/hex-engine';
+import { getAxialNeighbors } from '@/lib/territory-engine';
+import { hexKey } from '@/lib/hex-engine';
 import { UNIT_CATALOG, type UnitEntity } from '@/lib/military-engine';
 import {
   TECH_BY_ID,
@@ -56,7 +73,13 @@ import { SEASON_PROFILES, createInitialClimateWeather } from '@/lib/season-engin
 import { toRomanLevel } from '@/lib/building-upgrade-engine';
 import { BUILDING_MODULES } from '@/lib/building-modules-engine';
 
-export type KingdomModalTab = 'economy' | 'trade' | 'research' | 'military' | 'diplomacy';
+export type KingdomModalTab =
+  | 'economy'
+  | 'trade'
+  | 'research'
+  | 'exploration'
+  | 'military'
+  | 'diplomacy';
 
 export interface KingdomModalProps {
   open: boolean;
@@ -73,6 +96,17 @@ export interface KingdomModalProps {
     unitMaintenanceGold: number;
     upkeepDiscountPct?: number;
   };
+  selectedHex?: AxialCoord | null;
+  selectedExplorationEval?: ExplorationEvaluation | null;
+  explorationRangeSummary?: {
+    baseRange: number;
+    techAndDoctrineBonus: number;
+    observationBonus: number;
+    temporaryBonus: number;
+    temporaryTurnsRemaining: number;
+    effectiveRange: number;
+  };
+  lastExplorationOutcomePt?: string | null;
   onClose: () => void;
   onSelectTech: (techId: TechId) => void;
   onSelectDoctrine?: (
@@ -83,7 +117,24 @@ export interface KingdomModalProps {
   onDiplomacy: (factionId: string, action: 'truce' | 'trade_pact' | 'war') => void;
   onTrade: (resource: TradableResource, action: 'buy' | 'sell', quantity: number) => void;
   onFocusUnit: (unit: UnitEntity) => void;
+  onStartExploration?: (q: number, r: number) => void;
+  onFocusCoord?: (coord: AxialCoord) => void;
 }
+
+const DISCOVERY_KIND_LABEL_PT: Record<DiscoveryKind, string> = {
+  rare_resource: 'Recurso Raro',
+  ruin: 'Ruína',
+  strategic_site: 'Ponto Estratégico',
+  special_area: 'Área Especial',
+  cache: 'Depósito',
+};
+
+const VISIBILITY_LABEL_PT: Record<HexVisibility, string> = {
+  unknown: 'Inexplorado (Névoa)',
+  explored: 'Explorado (Neutro)',
+  owned: 'Seu Território',
+  foreign: 'Território Rival',
+};
 
 function formatCash(value: number): string {
   return `$${Math.round(value).toLocaleString('pt-BR')}`;
@@ -102,6 +153,10 @@ export default function KingdomModal({
   market,
   stage,
   militaryPower,
+  selectedHex,
+  selectedExplorationEval,
+  explorationRangeSummary,
+  lastExplorationOutcomePt,
   onClose,
   onSelectTech,
   onSelectDoctrine,
@@ -109,6 +164,8 @@ export default function KingdomModal({
   onDiplomacy,
   onTrade,
   onFocusUnit,
+  onStartExploration,
+  onFocusCoord,
 }: KingdomModalProps) {
   const [activeTab, setActiveTab] = useState<KingdomModalTab>(initialTab);
   const [selectedTechPath, setSelectedTechPath] = useState<TechPathId | 'all'>('agricultura');
@@ -174,10 +231,60 @@ export default function KingdomModal({
     return <Sun className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />;
   };
 
+  const exploration = getKingdomExplorationState(kingdomState);
+  const totalWorldHexes = Object.keys(kingdomState.worldState.hexes).length;
+  const effectiveRangeSummary = explorationRangeSummary ?? {
+    baseRange: 2,
+    techAndDoctrineBonus: 0,
+    observationBonus: 0,
+    temporaryBonus: exploration.rangeBonusTurnsRemaining > 0 ? exploration.rangeBonus : 0,
+    temporaryTurnsRemaining: exploration.rangeBonusTurnsRemaining,
+    effectiveRange:
+      2 + (exploration.rangeBonusTurnsRemaining > 0 ? exploration.rangeBonus : 0),
+  };
+
+  // Suggest up to 3 reachable unknown frontier hexes when user hasn't clicked an unknown target yet
+  const suggestedFrontierTargets: Array<{
+    coord: AxialCoord;
+    evalRes: ExplorationEvaluation;
+  }> = [];
+  if (activeTab === 'exploration') {
+    const seen = new Set<string>();
+    const revealedSet = new Set(exploration.revealedKeys);
+    for (const revKey of exploration.revealedKeys) {
+      const revTile = kingdomState.worldState.hexes[revKey];
+      if (!revTile) continue;
+      for (const n of getAxialNeighbors(revTile.q, revTile.r)) {
+        const nKey = hexKey(n.q, n.r);
+        if (seen.has(nKey) || revealedSet.has(nKey)) continue;
+        seen.add(nKey);
+        const targetTile = kingdomState.worldState.hexes[nKey];
+        if (!targetTile || targetTile.owner === 'player') continue;
+        const evalRes = evaluateExploration({
+          exploration,
+          worldState: kingdomState.worldState,
+          q: n.q,
+          r: n.r,
+          unlockedTechs: kingdomState.research.unlocked,
+          chosenDoctrines: kingdomState.research.chosenDoctrines,
+          watchtowerRangeBonus: effectiveRangeSummary.observationBonus,
+          availableGold: kingdomState.worldState.cash,
+          availableFood: kingdomState.resources.food,
+        });
+        if (evalRes.distance > 0 && evalRes.distance <= effectiveRangeSummary.effectiveRange) {
+          suggestedFrontierTargets.push({ coord: n, evalRes });
+          if (suggestedFrontierTargets.length >= 3) break;
+        }
+      }
+      if (suggestedFrontierTargets.length >= 3) break;
+    }
+  }
+
   const tabs: Array<{ id: KingdomModalTab; label: string; alert?: boolean }> = [
     { id: 'economy', label: 'Economia' },
     { id: 'trade', label: 'Comércio' },
     { id: 'research', label: 'Pesquisa' },
+    { id: 'exploration', label: 'Exploração' },
     { id: 'military', label: 'Exército' },
     {
       id: 'diplomacy',
@@ -1668,6 +1775,371 @@ export default function KingdomModal({
                   </div>
                 </section>
               )}
+            </div>
+          )}
+
+          {activeTab === 'exploration' && (
+            <div className="space-y-4" data-testid="kingdom-exploration-panel">
+              {/* KPI Overview */}
+              <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-white border border-[#d9ceb8] rounded-xl p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6e604a] flex items-center gap-1">
+                    <Compass className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                    <span>Alcance Atual</span>
+                  </p>
+                  <p
+                    className="font-display text-xl font-bold text-[#1f1a12] mt-1"
+                    data-testid="exploration-effective-range"
+                  >
+                    {effectiveRangeSummary.effectiveRange} hexes
+                  </p>
+                  <p className="text-[11px] text-[#5c5140] mt-0.5 leading-snug">
+                    Base {effectiveRangeSummary.baseRange}
+                    {effectiveRangeSummary.techAndDoctrineBonus > 0
+                      ? ` · +${effectiveRangeSummary.techAndDoctrineBonus} pesq.`
+                      : ''}
+                    {effectiveRangeSummary.observationBonus > 0
+                      ? ` · +${effectiveRangeSummary.observationBonus} obs.`
+                      : ''}
+                    {effectiveRangeSummary.temporaryBonus > 0
+                      ? ` · +${effectiveRangeSummary.temporaryBonus} mapa (${effectiveRangeSummary.temporaryTurnsRemaining}t)`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#d9ceb8] rounded-xl p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6e604a] flex items-center gap-1">
+                    <Eye className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Mapa Revelado</span>
+                  </p>
+                  <p
+                    className="font-display text-xl font-bold text-[#1f1a12] mt-1"
+                    data-testid="exploration-revealed-count"
+                  >
+                    {exploration.revealedKeys.length}
+                    {totalWorldHexes > 0 ? `/${totalWorldHexes}` : ''}
+                  </p>
+                  <p className="text-[11px] text-[#5c5140] mt-0.5">
+                    {totalWorldHexes > 0
+                      ? `${Math.min(100, Math.round((exploration.revealedKeys.length / totalWorldHexes) * 100))}% conhecido`
+                      : 'Sem hexes no mapa'}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#d9ceb8] rounded-xl p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6e604a]">
+                    Explorações
+                  </p>
+                  <p
+                    className="font-display text-xl font-bold text-[#1f1a12] mt-1"
+                    data-testid="exploration-count"
+                  >
+                    {exploration.explorationCount}
+                  </p>
+                  <p className="text-[11px] text-[#5c5140] mt-0.5">
+                    {exploration.activeExplorers.length} em andamento
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#d9ceb8] rounded-xl p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6e604a] flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                    <span>Descobertas</span>
+                  </p>
+                  <p
+                    className="font-display text-xl font-bold text-[#1f1a12] mt-1"
+                    data-testid="exploration-discoveries-count"
+                  >
+                    {exploration.claimedDiscoveries.length}
+                  </p>
+                  <p className="text-[11px] text-[#5c5140] mt-0.5">
+                    Ouro: {formatCash(kingdomState.worldState.cash)} · Comida:{' '}
+                    {Math.round(kingdomState.resources.food)}
+                  </p>
+                </div>
+              </section>
+
+              {/* Latest Expedition Outcome */}
+              {lastExplorationOutcomePt && (
+                <section
+                  data-testid="exploration-last-outcome"
+                  className="bg-sky-50 border border-sky-300 rounded-xl p-3.5 flex items-start gap-2.5"
+                >
+                  <Compass className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="text-xs text-[#1f1a12]">
+                    <p className="font-bold text-sky-900">Último resultado de exploração</p>
+                    <p className="mt-0.5 text-[#3c3426]">{lastExplorationOutcomePt}</p>
+                  </div>
+                </section>
+              )}
+
+              {/* Selected Destination & Launch Panel */}
+              <section className="bg-white border border-[#d9ceb8] rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h3 className="font-display text-sm font-bold text-[#1f1a12] flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    <span>Destino Selecionado</span>
+                  </h3>
+                  {selectedHex && (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[#efe8d8] text-[#3c3426]">
+                      Hex ({selectedHex.q}, {selectedHex.r}) ·{' '}
+                      {VISIBILITY_LABEL_PT[
+                        getKingdomHexVisibility(kingdomState, selectedHex.q, selectedHex.r)
+                      ]}
+                    </span>
+                  )}
+                </div>
+
+                {selectedHex && selectedExplorationEval ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="rounded-lg bg-[#f6f0e3] border border-[#e0d6c3] p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-[#6e604a]">Custo Ouro</p>
+                        <p className="font-bold text-[#1f1a12] mt-0.5">
+                          {selectedExplorationEval.goldCost > 0
+                            ? formatCash(selectedExplorationEval.goldCost)
+                            : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-[#f6f0e3] border border-[#e0d6c3] p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-[#6e604a]">Custo Comida</p>
+                        <p className="font-bold text-[#1f1a12] mt-0.5">
+                          {selectedExplorationEval.foodCost > 0
+                            ? `${selectedExplorationEval.foodCost} comida`
+                            : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-[#f6f0e3] border border-[#e0d6c3] p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-[#6e604a]">Duração</p>
+                        <p className="font-bold text-[#1f1a12] mt-0.5">
+                          {selectedExplorationEval.turnsRequired > 0
+                            ? `${selectedExplorationEval.turnsRequired} ${
+                                selectedExplorationEval.turnsRequired === 1 ? 'turno' : 'turnos'
+                              }`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!selectedExplorationEval.canExplore && selectedExplorationEval.reason && (
+                      <div
+                        data-testid="exploration-blocked-reason"
+                        className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 flex items-center gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                        <span>{selectedExplorationEval.reason}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="exploration-start-btn"
+                        disabled={!selectedExplorationEval.canExplore || !onStartExploration}
+                        onClick={() => {
+                          if (selectedExplorationEval.canExplore && onStartExploration) {
+                            onStartExploration(selectedHex.q, selectedHex.r);
+                          }
+                        }}
+                        className={`min-h-[42px] px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                          selectedExplorationEval.canExplore
+                            ? 'bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer'
+                            : 'bg-[#e6decb] text-[#7a6d57] cursor-not-allowed'
+                        }`}
+                      >
+                        <Compass className="w-4 h-4" aria-hidden="true" />
+                        <span>Enviar Expedição</span>
+                      </button>
+
+                      {onFocusCoord && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onFocusCoord(selectedHex);
+                            onClose();
+                          }}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-[#efe8d8] border border-[#c8ba9f] text-[#2a2319] hover:bg-[#e5dcc7] text-xs font-bold cursor-pointer"
+                        >
+                          Focar no mapa
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#5c5140]">
+                    Selecione um hexágono coberto por névoa no mapa para avaliar custo, distância e
+                    enviar batedores.
+                  </p>
+                )}
+
+                {/* Quick Frontier Suggestions */}
+                {suggestedFrontierTargets.length > 0 && (
+                  <div className="pt-2 border-t border-[#ece4d3] space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6e604a]">
+                      Fronteira inexplorada ao alcance
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {suggestedFrontierTargets.map(({ coord, evalRes }) => (
+                        <div
+                          key={`frontier-${coord.q}-${coord.r}`}
+                          className="rounded-lg bg-[#f9f5eb] border border-[#dfd5bf] p-2.5 flex flex-col justify-between gap-2"
+                        >
+                          <div className="text-xs">
+                            <p className="font-bold text-[#1f1a12]">
+                              Hex ({coord.q}, {coord.r})
+                            </p>
+                            <p className="text-[11px] text-[#5c5140]">
+                              Dist. {evalRes.distance} · {formatCash(evalRes.goldCost)} ·{' '}
+                              {evalRes.foodCost} comida · {evalRes.turnsRequired}t
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`exploration-quick-${coord.q}-${coord.r}`}
+                              disabled={!evalRes.canExplore || !onStartExploration}
+                              onClick={() => {
+                                if (evalRes.canExplore && onStartExploration) {
+                                  onStartExploration(coord.q, coord.r);
+                                }
+                              }}
+                              title={evalRes.reason}
+                              className={`flex-1 min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                evalRes.canExplore
+                                  ? 'bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer'
+                                  : 'bg-[#e6decb] text-[#7a6d57] cursor-not-allowed'
+                              }`}
+                            >
+                              Explorar
+                            </button>
+                            {onFocusCoord && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onFocusCoord(coord);
+                                  onClose();
+                                }}
+                                className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#c8ba9f] text-[#2a2319] text-[11px] font-bold hover:bg-[#efe8d8] cursor-pointer"
+                              >
+                                Ver
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Active Expeditions */}
+              <section className="bg-white border border-[#d9ceb8] rounded-xl p-4 space-y-2.5">
+                <h3 className="font-display text-sm font-bold text-[#1f1a12]">
+                  Expedições Ativas ({exploration.activeExplorers.length})
+                </h3>
+                {exploration.activeExplorers.length === 0 ? (
+                  <p className="text-xs text-[#5c5140]">
+                    Nenhuma expedição em campo no momento. Expedições avançam automaticamente ao
+                    passar o turno.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {exploration.activeExplorers.map((exp) => (
+                      <div
+                        key={exp.id}
+                        data-testid={`active-explorer-${exp.id}`}
+                        className="rounded-xl bg-[#f6f0e3] border border-[#dcd1ba] p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 text-xs">
+                          <p className="font-bold text-[#1f1a12]">
+                            Expedição #{exp.id} → Hex ({exp.targetCoord.q}, {exp.targetCoord.r})
+                          </p>
+                          <p className="text-[#5c5140] mt-0.5">
+                            Origem ({exp.originCoord.q}, {exp.originCoord.r}) · Faltam{' '}
+                            <span className="font-bold text-sky-800">
+                              {exp.turnsRemaining} {exp.turnsRemaining === 1 ? 'turno' : 'turnos'}
+                            </span>{' '}
+                            (de {exp.totalTurns})
+                          </p>
+                        </div>
+                        {onFocusCoord && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFocusCoord(exp.targetCoord);
+                              onClose();
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg bg-white border border-[#c8ba9f] text-[#2a2319] text-xs font-bold hover:bg-[#efe8d8] shrink-0 cursor-pointer"
+                          >
+                            Focar
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Claimed Discoveries */}
+              <section className="bg-white border border-[#d9ceb8] rounded-xl p-4 space-y-2.5">
+                <h3 className="font-display text-sm font-bold text-[#1f1a12]">
+                  Descobertas Registradas ({exploration.claimedDiscoveries.length})
+                </h3>
+                {exploration.claimedDiscoveries.length === 0 ? (
+                  <p className="text-xs text-[#5c5140]">
+                    Nenhuma descoberta registrada ainda. Explore regiões inexploradas para encontrar
+                    ruínas, recursos raros e depósitos antigos.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {[...exploration.claimedDiscoveries].reverse().map((disc) => (
+                      <div
+                        key={disc.id}
+                        className="rounded-xl bg-[#faf6ec] border border-[#dfd5bf] p-3 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 text-xs space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-[#1f1a12]">{disc.namePt}</span>
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">
+                              {DISCOVERY_KIND_LABEL_PT[disc.kind]}
+                            </span>
+                            <span className="text-[11px] text-[#6e604a]">
+                              ({disc.coord.q}, {disc.coord.r})
+                            </span>
+                          </div>
+                          <p className="text-[#5c5140]">{disc.descriptionPt}</p>
+                          {disc.reward && (
+                            <p className="text-[11px] font-bold text-emerald-800">
+                              Recompensa:{' '}
+                              {[
+                                disc.reward.gold ? `+$${disc.reward.gold}` : null,
+                                disc.reward.food ? `+${disc.reward.food} comida` : null,
+                                disc.reward.wood ? `+${disc.reward.wood} madeira` : null,
+                                disc.reward.ore ? `+${disc.reward.ore} minério` : null,
+                                disc.reward.science ? `+${disc.reward.science} ciência` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        {onFocusCoord && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFocusCoord(disc.coord);
+                              onClose();
+                            }}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#c8ba9f] text-[#2a2319] text-[11px] font-bold hover:bg-[#efe8d8] shrink-0 cursor-pointer"
+                          >
+                            Ver
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>

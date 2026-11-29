@@ -73,9 +73,12 @@ import {
   evaluateBuildingModulesInKingdom,
   evaluateBuildingUpgradeInKingdom,
   evaluateExpansionInKingdom,
+  evaluateExplorationInKingdom,
   getConstructionAt,
   getExpansionAt,
   getKingdomEconomy,
+  getKingdomExplorationRangeSummary,
+  getKingdomExplorationState,
   getKingdomHexFortification,
   getKingdomMarket,
   getKingdomProgression,
@@ -93,6 +96,7 @@ import {
   serializeKingdomState,
   setActiveResearchInKingdom,
   startExpansionInKingdom,
+  startExplorationInKingdom,
   tradeResourceInKingdom,
   upgradeBuildingInKingdom,
   type KingdomState,
@@ -195,6 +199,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
   const [buildSheetOpen, setBuildSheetOpen] = useState<boolean>(false);
   const [kingdomModalOpen, setKingdomModalOpen] = useState<boolean>(false);
   const [kingdomModalTab, setKingdomModalTab] = useState<KingdomModalTab>('economy');
+  const [lastExplorationOutcomePt, setLastExplorationOutcomePt] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const turnLockRef = useRef<number>(0);
@@ -830,6 +835,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       undefined,
       upgrading
     );
+    controllerRef.current?.syncExplorationVisibility(
+      getKingdomExplorationState(res.nextState)
+    );
     syncSceneRoadsAndCities(res.nextState, under);
 
     // Trigger restrained 3D visual feedback for key turn completions & progression
@@ -865,6 +873,14 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       const c = parseKeyCoord(k);
       if (c) controllerRef.current?.triggerEventEffect('conquest', c);
     });
+    if (res.explorationDiscoveries && res.explorationDiscoveries.length > 0) {
+      res.explorationDiscoveries.slice(0, 2).forEach((disc) => {
+        controllerRef.current?.triggerEventEffect('discovery', disc.coord);
+      });
+    } else if (res.explorationEvent && res.newlyRevealedKeys && res.newlyRevealedKeys.length > 0) {
+      const c = parseKeyCoord(res.newlyRevealedKeys[0]!);
+      if (c) controllerRef.current?.triggerEventEffect('discovery', c);
+    }
     if (res.completedTech) {
       controllerRef.current?.triggerEventEffect('research', capitalCoord);
     }
@@ -877,6 +893,10 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         isDisc ? 'discovery' : 'event',
         res.newEvent.targetCoord ?? capitalCoord
       );
+    }
+
+    if (res.explorationOutcomePt) {
+      setLastExplorationOutcomePt(res.explorationOutcomePt);
     }
 
     const victory = getKingdomVictoryProgress(res.nextState, HEX_ASSETS);
@@ -894,6 +914,11 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       } else {
         gameAudio.playDecision();
       }
+    } else if (
+      (res.explorationDiscoveries && res.explorationDiscoveries.length > 0) ||
+      res.explorationEvent
+    ) {
+      gameAudio.playDiscovery();
     } else if (res.completedTech) {
       gameAudio.playResearchComplete();
     } else if (res.nextState.calendar?.season && res.nextState.calendar.season !== prevSeason) {
@@ -913,7 +938,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     } else {
       gameAudio.playTurnAdvance();
     }
-    showToast(res.headlinePt);
+    showToast(res.explorationOutcomePt ? res.explorationOutcomePt : res.headlinePt);
   }, [
     clearCommandMode,
     showToast,
@@ -1097,6 +1122,25 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     setKingdomModalOpen(true);
   }, []);
 
+  const handleStartExploration = useCallback(
+    (q: number, r: number) => {
+      const res = startExplorationInKingdom(kingdomStateRef.current, q, r, HEX_ASSETS);
+      if (!res.started) {
+        gameAudio.playError();
+        showToast(res.messagePt);
+        return;
+      }
+      kingdomStateRef.current = res.nextState;
+      setKingdomState(res.nextState);
+      controllerRef.current?.syncExplorationVisibility(
+        getKingdomExplorationState(res.nextState)
+      );
+      gameAudio.playUiClick();
+      showToast(res.messagePt);
+    },
+    [showToast]
+  );
+
   const handleSaveMap = useCallback(() => {
     try {
       const serialized = serializeKingdomState(kingdomStateRef.current);
@@ -1122,6 +1166,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       }
       kingdomStateRef.current = loaded;
       setKingdomState(loaded);
+      setLastExplorationOutcomePt(null);
       setSelectedHexSynced(null);
       clearCommandMode(loaded);
       controllerRef.current?.setHomeCoord(loaded.playerCapital ?? { q: 0, r: 0 }, true);
@@ -1135,6 +1180,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         under,
         undefined,
         upgrading
+      );
+      controllerRef.current?.syncExplorationVisibility(
+        getKingdomExplorationState(loaded)
       );
       syncSceneRoadsAndCities(loaded, under);
       syncSceneUnits(loaded, null);
@@ -1185,6 +1233,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     const starter = createStarterKingdomState(HEX_ASSETS, currentSeed);
     kingdomStateRef.current = starter;
     setKingdomState(starter);
+    setLastExplorationOutcomePt(null);
     setSelectedHexSynced(null);
     clearCommandMode(starter);
     controllerRef.current?.setHomeCoord(starter.playerCapital ?? { q: 0, r: 0 }, true);
@@ -1198,6 +1247,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       under,
       undefined,
       upgrading
+    );
+    controllerRef.current?.syncExplorationVisibility(
+      getKingdomExplorationState(starter)
     );
     syncSceneRoadsAndCities(starter, under);
     syncSceneUnits(starter, null);
@@ -1218,6 +1270,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     const starter = createStarterKingdomState(HEX_ASSETS, newSeed);
     kingdomStateRef.current = starter;
     setKingdomState(starter);
+    setLastExplorationOutcomePt(null);
     setSelectedHexSynced(null);
     clearCommandMode(starter);
     controllerRef.current?.setHomeCoord(starter.playerCapital ?? { q: 0, r: 0 }, true);
@@ -1231,6 +1284,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       under,
       undefined,
       upgrading
+    );
+    controllerRef.current?.syncExplorationVisibility(
+      getKingdomExplorationState(starter)
     );
     syncSceneRoadsAndCities(starter, under);
     syncSceneUnits(starter, null);
@@ -1250,6 +1306,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     const empty = createSandboxKingdomState();
     kingdomStateRef.current = empty;
     setKingdomState(empty);
+    setLastExplorationOutcomePt(null);
     setSelectedHexSynced(null);
     clearCommandMode(empty);
     controllerRef.current?.setHomeCoord({ q: 0, r: 0 }, true);
@@ -1263,6 +1320,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       under,
       undefined,
       upgrading
+    );
+    controllerRef.current?.syncExplorationVisibility(
+      getKingdomExplorationState(empty)
     );
     syncSceneRoadsAndCities(empty, under);
     syncSceneUnits(empty, null);
@@ -1397,6 +1457,9 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       operationsByKey: initEconomy.buildingsByKey,
     });
     controller.syncUnits(kingdomStateRef.current.units, null, []);
+    controller.syncExplorationVisibility(
+      getKingdomExplorationState(kingdomStateRef.current)
+    );
 
     return () => {
       if (toastTimerRef.current !== null) {
@@ -1597,6 +1660,27 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
       operationsByKey: economy.buildingsByKey,
     });
   }, [kingdomState.constructions, economy.buildingsByKey]);
+
+  useEffect(() => {
+    controllerRef.current?.syncExplorationVisibility(
+      getKingdomExplorationState(kingdomState)
+    );
+  }, [kingdomState.exploration, kingdomState]);
+
+  const explorationRangeSummary = useMemo(
+    () => getKingdomExplorationRangeSummary(kingdomState, HEX_ASSETS),
+    [kingdomState]
+  );
+
+  const selectedExplorationEval = useMemo(() => {
+    if (!selectedHex) return null;
+    return evaluateExplorationInKingdom(
+      kingdomState,
+      selectedHex.q,
+      selectedHex.r,
+      HEX_ASSETS
+    );
+  }, [kingdomState, selectedHex]);
 
   const progression = useMemo(
     () => getKingdomProgression(kingdomState, HEX_ASSETS),
@@ -2011,7 +2095,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         onRotateCamera={handleRotateCamera}
       />
 
-      {/* Strategy Overview / Trade / Research / Military / Diplomacy Modal */}
+      {/* Strategy Overview / Trade / Research / Exploration / Military / Diplomacy Modal */}
       <KingdomModal
         open={kingdomModalOpen}
         initialTab={kingdomModalTab}
@@ -2021,6 +2105,10 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         market={market}
         stage={progression.stage}
         militaryPower={progression.military}
+        selectedHex={selectedHex}
+        selectedExplorationEval={selectedExplorationEval}
+        explorationRangeSummary={explorationRangeSummary}
+        lastExplorationOutcomePt={lastExplorationOutcomePt}
         onClose={() => setKingdomModalOpen(false)}
         onSelectTech={handleSelectTech}
         onSelectDoctrine={handleSelectDoctrine}
@@ -2028,6 +2116,8 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         onDiplomacy={handleDiplomacy}
         onTrade={handleTradeResource}
         onFocusUnit={handleFocusUnit}
+        onStartExploration={handleStartExploration}
+        onFocusCoord={handleFocusHexCoord}
       />
     </div>
   );

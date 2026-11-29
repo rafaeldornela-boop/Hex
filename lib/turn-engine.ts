@@ -51,6 +51,11 @@ import {
   type BuildingModuleId,
 } from './building-modules-engine';
 import { isAutonomousAiEnabled } from './game-config';
+import type {
+  ClaimedDiscovery,
+  DiscoveryReward,
+  ExplorationEvent,
+} from './exploration-engine';
 
 export interface TurnAdvanceResult {
   nextState: KingdomState;
@@ -70,6 +75,11 @@ export interface TurnAdvanceResult {
   conqueredByAiKeys: string[];
   headlinePt: string;
   blockedByActiveEvent?: boolean;
+  explorationEvent?: ExplorationEvent | null;
+  explorationDiscoveries?: ClaimedDiscovery[];
+  newlyRevealedKeys?: string[];
+  explorationRewardsApplied?: DiscoveryReward;
+  explorationOutcomePt?: string | null;
 }
 
 function safeClampStock(current: number, delta: number, cap: number): number {
@@ -565,6 +575,7 @@ export function processKingdomTurn(
       eventHistory: working.eventHistory,
       narrativeState,
       lastTurnSummaryPt: headlinePt,
+      exploration: working.exploration,
     },
     completedTech: researchStep.completedTech,
     completedBuildings,
