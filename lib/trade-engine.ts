@@ -107,10 +107,35 @@ export function computeMarketSummary(params: {
     roadLinkedMarketsCount * 2 + portSyncedMarketsCount * 3
   );
 
-  // Trade bonus lowers buy prices and raises sell prices cleanly (up to +52%)
+  let portUpgradeTradePct = 0;
+  for (const tile of Object.values(worldState.hexes)) {
+    if (tile.owner !== 'player') continue;
+    if (underConstructionKeys?.has(hexKey(tile.q, tile.r))) continue;
+    const name = assets[tile.structureIndex]?.name ?? '';
+    if (name === 'building-port') {
+      const lv =
+        typeof tile.level === 'number'
+          ? tile.level
+          : typeof tile.meta?.level === 'number'
+            ? tile.meta.level
+            : 1;
+      portUpgradeTradePct += Math.max(0, lv - 1) * 3;
+      const mods = Array.isArray(tile.modules)
+        ? tile.modules
+        : Array.isArray(tile.meta?.modules)
+          ? tile.meta.modules
+          : [];
+      if (mods.includes('port_customs_house')) {
+        portUpgradeTradePct += 4;
+      }
+    }
+  }
+
+  // Trade bonus lowers buy prices and raises sell prices cleanly (up to +56%)
   const bonusPct = Math.min(
-    52,
+    56,
     marketCount * 6 +
+      portUpgradeTradePct +
       (hasTradeTech ? 10 : 0) +
       Math.round(techTradeMods.tradeFeeReduction * 40) +
       activePacts * 5 +

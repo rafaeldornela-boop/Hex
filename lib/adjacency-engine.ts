@@ -1753,8 +1753,8 @@ export function computeBuildingChainAdjacency(params: {
         hasWaterNeighbor ||
         neighbors.some((n) => n.exists && n.isCompleteBuilding && n.assetName === 'building-watermill')
       ) {
-        bonus += 0.15;
-        addBonusNote('Água próxima (+15%)');
+        let riverBoost = 0.15;
+        let hasWatermillUpgradeBoost = false;
         for (const n of neighbors) {
           if (
             n.exists &&
@@ -1762,8 +1762,36 @@ export function computeBuildingChainAdjacency(params: {
               (n.isCompleteBuilding && n.assetName === 'building-watermill'))
           ) {
             positiveSet.add(n.key);
+            if (n.isCompleteBuilding && n.assetName === 'building-watermill') {
+              const wmTile = worldState.hexes[n.key];
+              const wmLv =
+                typeof wmTile?.level === 'number'
+                  ? wmTile.level
+                  : typeof wmTile?.meta?.level === 'number'
+                    ? wmTile.meta.level
+                    : 1;
+              const wmMods = Array.isArray(wmTile?.modules)
+                ? wmTile.modules
+                : Array.isArray(wmTile?.meta?.modules)
+                  ? wmTile.meta.modules
+                  : [];
+              if (wmLv >= 2) {
+                riverBoost += wmLv >= 3 ? 0.14 : 0.08;
+                hasWatermillUpgradeBoost = true;
+              }
+              if (wmMods.includes('watermill_sluice_channel')) {
+                riverBoost += 0.15;
+                hasWatermillUpgradeBoost = true;
+              }
+            }
           }
         }
+        bonus += riverBoost;
+        addBonusNote(
+          hasWatermillUpgradeBoost
+            ? `Irrigação do Moinho Fluvial (+${Math.round(riverBoost * 100)}%)`
+            : 'Água próxima (+15%)'
+        );
       }
       for (const n of neighbors) {
         if (n.exists && n.isCompleteBuilding && n.assetName === 'building-mill') {

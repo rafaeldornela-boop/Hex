@@ -85,7 +85,7 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         titlePt: 'Castelo Real III — Cidadela Real',
         descriptionPt: '+85% receita, +8 População, +140 Armazém, +16 Defesa.',
         upgradeCost: makeCost({ gold: 480, wood: 35, stone: 55, ore: 12, metal: 8 }),
-        upgradeTimeTurns: 3,
+        upgradeTimeTurns: 4,
         requiredTech: 'engineering',
         minPopulation: 28,
         minCityLevel: 2,
@@ -105,7 +105,7 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         titlePt: 'Castelo Real IV — Bastilha Imperial',
         descriptionPt: '+140% receita, +12 População, +220 Armazém, +24 Defesa.',
         upgradeCost: makeCost({ gold: 760, wood: 45, stone: 80, ore: 20, metal: 14 }),
-        upgradeTimeTurns: 4,
+        upgradeTimeTurns: 5,
         requiredTech: 'metallurgy',
         minPopulation: 38,
         minCityLevel: 3,
@@ -244,7 +244,7 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
       3: {
         level: 3,
         titlePt: 'Moinho III — Grande Silo Real',
-        descriptionPt: '+110% Alimento e Ouro, +80 Armazém e reserva contra inverno.',
+        descriptionPt: '+115% Alimento e Ouro, +85 Armazém, maior capacidade de moagem e reserva contra inverno.',
         upgradeCost: makeCost({ gold: 245, wood: 28, stone: 30, metal: 4 }),
         upgradeTimeTurns: 3,
         requiredTech: 'engineering',
@@ -252,9 +252,9 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         minCityLevel: 2,
         requiresRoad: true,
         requiresWaterNeighbor: false,
-        productionMultiplier: 2.1,
+        productionMultiplier: 2.15,
         housingBonus: 0,
-        storageBonus: 80,
+        storageBonus: 85,
         defenseBonus: 0,
         extraWorkers: 1,
         maintenanceDelta: 3,
@@ -387,7 +387,7 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
         titlePt: 'Vila III — Distrito Central',
         descriptionPt: '+12 População, +95 Armazém, +110% Ouro e +4 Defesa.',
         upgradeCost: makeCost({ gold: 340, wood: 35, stone: 40, metal: 5 }),
-        upgradeTimeTurns: 3,
+        upgradeTimeTurns: 4,
         requiredTech: 'engineering',
         minPopulation: 32,
         minCityLevel: 2,
@@ -674,17 +674,17 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
       2: {
         level: 2,
         titlePt: 'Porto II — Porto Comercial',
-        descriptionPt: '+55% Ouro e Alimento, +60 Armazém, +2 Defesa.',
+        descriptionPt: '+60% Ouro e Alimento, +65 Armazém, +2 Defesa, +3% bônus comercial.',
         upgradeCost: makeCost({ gold: 240, wood: 32, stone: 22, metal: 3 }),
-        upgradeTimeTurns: 2,
+        upgradeTimeTurns: 3,
         requiredTech: 'trade',
         minPopulation: 20,
         minCityLevel: 1,
         requiresRoad: false,
         requiresWaterNeighbor: false,
-        productionMultiplier: 1.55,
+        productionMultiplier: 1.6,
         housingBonus: 0,
-        storageBonus: 60,
+        storageBonus: 65,
         defenseBonus: 2,
         extraWorkers: 1,
         maintenanceDelta: 3,
@@ -694,17 +694,17 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
       3: {
         level: 3,
         titlePt: 'Porto III — Grande Porto Real',
-        descriptionPt: '+120% Ouro e Alimento, +120 Armazém, +4 Defesa.',
+        descriptionPt: '+125% Ouro e Alimento, +130 Armazém, +4 Defesa, +6% bônus comercial.',
         upgradeCost: makeCost({ gold: 390, wood: 44, stone: 36, metal: 6 }),
-        upgradeTimeTurns: 3,
+        upgradeTimeTurns: 4,
         requiredTech: 'engineering',
         minPopulation: 30,
         minCityLevel: 2,
         requiresRoad: false,
         requiresWaterNeighbor: false,
-        productionMultiplier: 2.2,
+        productionMultiplier: 2.25,
         housingBonus: 0,
-        storageBonus: 120,
+        storageBonus: 130,
         defenseBonus: 4,
         extraWorkers: 1,
         maintenanceDelta: 5,
@@ -743,27 +743,47 @@ export const BUILDING_UPGRADE_TREES: Record<string, BuildingUpgradeTree> = {
 
   'building-watermill': {
     assetName: 'building-watermill',
-    maxLevel: 2,
+    maxLevel: 3,
     tiers: {
       2: {
         level: 2,
         titlePt: 'Moinho Fluvial II — Roda Dupla',
-        descriptionPt: '+60% Alimento e Ouro, +30 Armazém.',
+        descriptionPt: '+60% Alimento e Ouro, +35 Armazém, +8% irrigação p/ Fazendas vizinhas.',
         upgradeCost: makeCost({ gold: 155, wood: 24, stone: 16, metal: 2 }),
         upgradeTimeTurns: 2,
         requiredTech: 'engineering',
         minPopulation: 18,
         minCityLevel: 1,
         requiresRoad: false,
-        requiresWaterNeighbor: false,
+        requiresWaterNeighbor: true,
         productionMultiplier: 1.6,
         housingBonus: 0,
-        storageBonus: 30,
+        storageBonus: 35,
         defenseBonus: 0,
         extraWorkers: 1,
         maintenanceDelta: 2,
         seasonalResilience: 0.3,
         visualHint: 'wing',
+      },
+      3: {
+        level: 3,
+        titlePt: 'Moinho Fluvial III — Complexo Hidráulico',
+        descriptionPt: '+125% Alimento e Ouro, +80 Armazém, +14% irrigação p/ Fazendas vizinhas e alta resistência climática.',
+        upgradeCost: makeCost({ gold: 255, wood: 30, stone: 30, metal: 5 }),
+        upgradeTimeTurns: 3,
+        requiredTech: 'engineering',
+        minPopulation: 26,
+        minCityLevel: 2,
+        requiresRoad: true,
+        requiresWaterNeighbor: true,
+        productionMultiplier: 2.25,
+        housingBonus: 0,
+        storageBonus: 80,
+        defenseBonus: 1,
+        extraWorkers: 1,
+        maintenanceDelta: 3,
+        seasonalResilience: 0.5,
+        visualHint: 'spire',
       },
     },
   },
@@ -1298,14 +1318,17 @@ export function evaluateBuildingUpgrade(params: {
   }
 
   if (nextTier.requiresWaterNeighbor) {
-    const hasWater = AXIAL_DIRECTIONS.some((dir) => {
-      const nq = q + dir.q;
-      const nr = r + dir.r;
-      const nt = worldState.hexes[hexKey(nq, nr)];
-      return getHexTerrainAndResource(nq, nr, nt).terrainType === 'water';
-    });
+    const ownIsWater = getHexTerrainAndResource(q, r, tile).terrainType === 'water';
+    const hasWater =
+      ownIsWater ||
+      AXIAL_DIRECTIONS.some((dir) => {
+        const nq = q + dir.q;
+        const nr = r + dir.r;
+        const nt = worldState.hexes[hexKey(nq, nr)];
+        return getHexTerrainAndResource(nq, nr, nt).terrainType === 'water';
+      });
     if (!hasWater) {
-      missing.push('Requer hexágono de água adjacente.');
+      missing.push('Requer hexágono de água ou rio adjacente.');
     }
   }
 

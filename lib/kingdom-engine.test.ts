@@ -283,7 +283,7 @@ test('research progression, multi-turn event effects, trade market, and rival AI
 
   state = setActiveResearchInKingdom(state, 'mining').nextState;
 
-  // Build a University (2 turns) on free owned plains hex
+  // Build a University (3 turns) on free owned plains hex
   const uniCoord = getFreeOwnedCoord(state);
   const uni = buildInKingdom(
     state,
@@ -296,11 +296,12 @@ test('research progression, multi-turn event effects, trade market, and rival AI
   assert.equal(uni.built, true);
   state = uni.nextState;
 
-  // Turn 2 & Turn 3: University finishes on T3. The drought event is attached
+  // Turn 2, Turn 3 & Turn 4: University finishes on T4. The drought event is attached
   // explicitly here because the campaign weather/season gates are not met.
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T2 (uni 1t left)
-  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T3 (uni completes)
-  assert.equal(state.turn, 3);
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T2 (uni 2t left)
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T3 (uni 1t left)
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState; // T4 (uni completes)
+  assert.equal(state.turn, 4);
   const droughtDefinition = listEventDefinitions().find(
     (event) => event.id === 'drought_early_warning'
   )!;
@@ -363,6 +364,7 @@ test('military recruitment, movement, and combat capture of enemy territory', ()
   const builtBarracks = buildInKingdom(state, recruitSite.q, recruitSite.r, idxOf('building-archery'), 90, HEX_ASSETS);
   assert.equal(builtBarracks.built, true, builtBarracks.messagePt ?? undefined);
   state = builtBarracks.nextState;
+  state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
   state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
   state = advanceKingdomTurn(state, HEX_ASSETS).nextState;
 

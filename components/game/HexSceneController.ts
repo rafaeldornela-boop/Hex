@@ -173,13 +173,40 @@ const NIGHT_LANTERN_BUILDING_ASSETS = new Set([
   'unit-mansion',
   'building-market',
   'building-port',
+  'building-dock',
+  'building-farm',
+  'building-sheep',
+  'dirt-lumber',
   'building-wizard-tower',
   'building-archery',
   'unit-wall-tower',
   'building-tower',
   'building-smelter',
   'building-mill',
+  'building-watermill',
+  'building-mine',
 ]);
+
+function createRadialGlowTexture(size = 64): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+    grad.addColorStop(0.28, 'rgba(255, 232, 186, 0.52)');
+    grad.addColorStop(0.62, 'rgba(255, 198, 115, 0.16)');
+    grad.addColorStop(1, 'rgba(255, 180, 90, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function detectSoftwareWebGL(): boolean {
   if (typeof document === 'undefined') return true;
@@ -948,6 +975,9 @@ export class HexSceneController {
   private starsPoints: THREE.Points;
   private starsMat: THREE.PointsMaterial;
   private nightLanternGlowMat: THREE.MeshStandardMaterial;
+  private windowWarmGlowMat: THREE.MeshStandardMaterial;
+  private commerceGoldGlowMat: THREE.MeshStandardMaterial;
+  private arcaneBeaconGlowMat: THREE.MeshStandardMaterial;
   private upgradeStoneMat: THREE.MeshStandardMaterial;
   private upgradeTimberMat: THREE.MeshStandardMaterial;
   private upgradeRoofMat: THREE.MeshStandardMaterial;
@@ -958,6 +988,13 @@ export class HexSceneController {
   private upgradeEmberMat: THREE.MeshStandardMaterial;
   private upgradeGeoCache = new Map<string, THREE.BufferGeometry>();
   private roadLanternsMesh: THREE.InstancedMesh;
+  private lightPoolTexture: THREE.CanvasTexture;
+  private lightPoolsMat: THREE.MeshBasicMaterial;
+  private lightPoolsMesh: THREE.InstancedMesh;
+  private readonly lightPoolCapacity = 260;
+  private roadLampPoolAnchors: Array<{ x: number; y: number; z: number; radius: number; colorHex: number }> = [];
+  private cityLampPoolAnchors: Array<{ x: number; y: number; z: number; radius: number; colorHex: number }> = [];
+  private buildingLightPoolAnchors: Array<{ x: number; y: number; z: number; radius: number; colorHex: number }> = [];
   private springFlowersMesh: THREE.InstancedMesh;
   private farmCropStalksMesh: THREE.InstancedMesh;
   private farmCropHeadsMesh: THREE.InstancedMesh;
@@ -1280,13 +1317,34 @@ export class HexSceneController {
     this.starsPoints.visible = false;
     this.scene.add(this.starsPoints);
 
-    // Shared materials for night lanterns & multi-tier architectural upgrades
+    // Shared materials for night lanterns, warm facade windows & multi-tier architectural upgrades
     this.nightLanternGlowMat = new THREE.MeshStandardMaterial({
       color: 0xffd27d,
       emissive: 0xffa733,
       emissiveIntensity: 0.12,
       roughness: 0.35,
       metalness: 0.08,
+    });
+    this.windowWarmGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xffdca0,
+      emissive: 0xff9f2e,
+      emissiveIntensity: 0.06,
+      roughness: 0.3,
+      metalness: 0.05,
+    });
+    this.commerceGoldGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xffe8a6,
+      emissive: 0xffc13b,
+      emissiveIntensity: 0.08,
+      roughness: 0.25,
+      metalness: 0.12,
+    });
+    this.arcaneBeaconGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xbdeeff,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.1,
+      roughness: 0.22,
+      metalness: 0.1,
     });
     this.upgradeStoneMat = new THREE.MeshStandardMaterial({
       color: 0xd8cfc0,
@@ -1737,6 +1795,30 @@ export class HexSceneController {
     this.roadLanternsMesh.count = 0;
     this.roadLanternsMesh.frustumCulled = false;
     this.scene.add(this.roadLanternsMesh);
+
+    // Single-draw-call radial ground illumination pools for night lanterns, facades, plazas & ports
+    this.lightPoolTexture = createRadialGlowTexture(64);
+    const lightPoolGeo = new THREE.PlaneGeometry(1, 1);
+    lightPoolGeo.rotateX(-Math.PI / 2);
+    this.lightPoolsMat = new THREE.MeshBasicMaterial({
+      map: this.lightPoolTexture,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.lightPoolsMesh = new THREE.InstancedMesh(
+      lightPoolGeo,
+      this.lightPoolsMat,
+      this.lightPoolCapacity
+    );
+    this.lightPoolsMesh.count = 0;
+    this.lightPoolsMesh.visible = false;
+    this.lightPoolsMesh.frustumCulled = false;
+    this.scene.add(this.lightPoolsMesh);
 
     this.scene.add(this.citiesGroup);
     this.scene.add(this.unitsGroup);
@@ -2586,6 +2668,12 @@ export class HexSceneController {
     this.wakeRenderLoop();
   }
 
+  public focusOnCoord(coord: AxialCoord) {
+    const pos = axialToWorld(coord.q, coord.r);
+    this.camTargetGoal.set(pos.x, 0, pos.z);
+    this.wakeRenderLoop();
+  }
+
   public zoomBy(delta: number) {
     this.camDistanceGoal = THREE.MathUtils.clamp(
       this.camDistanceGoal + delta,
@@ -3002,9 +3090,14 @@ export class HexSceneController {
   ): THREE.Group | null {
     if (isUnderConstruction) return null;
     const hasLanternBaseline = NIGHT_LANTERN_BUILDING_ASSETS.has(assetName);
-    const hasCustomLevel1 =
-      assetName === 'building-cabin' || assetName === 'building-townhall';
-    if (level <= 1 && !hasLanternBaseline && !hasCustomLevel1 && modules.length === 0) {
+    const hasCustomTierEvolution =
+      assetName === 'building-cabin' ||
+      assetName === 'building-townhall' ||
+      assetName === 'building-farm' ||
+      assetName === 'building-mill' ||
+      assetName === 'building-watermill' ||
+      assetName === 'building-port';
+    if (level <= 1 && !hasLanternBaseline && !hasCustomTierEvolution && modules.length === 0) {
       return null;
     }
 
@@ -3012,7 +3105,7 @@ export class HexSceneController {
     const yBase = getBuildingBaseSurfaceY(assetName);
     const plinthY = yBase > 0.2 ? 0.2 : yBase;
 
-    // Subtle courtyard lantern post for completed settlements/civic structures at night
+    // Courtyard lantern post + subtle warm facade windows/doorway glow for completed buildings at Dusk/Night
     if (hasLanternBaseline) {
       const postGeo = this.getSharedUpgradeGeo(
         'lantern-post',
@@ -3022,11 +3115,83 @@ export class HexSceneController {
         'lantern-orb',
         () => new THREE.SphereGeometry(0.028, 6, 5)
       );
+      const isCivicOrTrade =
+        assetName === 'building-market' ||
+        assetName === 'building-port' ||
+        assetName === 'building-dock' ||
+        assetName === 'building-townhall' ||
+        assetName === 'building-castle';
+      const isArcane = assetName === 'building-wizard-tower';
+      const lanternMat = isArcane
+        ? this.arcaneBeaconGlowMat
+        : isCivicOrTrade
+          ? this.commerceGoldGlowMat
+          : this.nightLanternGlowMat;
       const post = new THREE.Mesh(postGeo, this.upgradeTimberMat);
       post.position.set(-0.28, yBase + 0.07, 0.22);
-      const orb = new THREE.Mesh(orbGeo, this.nightLanternGlowMat);
+      const orb = new THREE.Mesh(orbGeo, lanternMat);
       orb.position.set(-0.28, yBase + 0.15, 0.22);
       group.add(post, orb);
+
+      const paneGeo = this.getSharedUpgradeGeo(
+        'night-facade-win',
+        () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+      );
+      const slitGeo = this.getSharedUpgradeGeo(
+        'night-facade-slit',
+        () => new THREE.BoxGeometry(0.028, 0.06, 0.016)
+      );
+
+      if (
+        assetName === 'building-house' ||
+        assetName === 'building-village' ||
+        assetName === 'unit-mansion' ||
+        assetName === 'building-castle' ||
+        assetName === 'building-townhall'
+      ) {
+        const fw1 = new THREE.Mesh(paneGeo, this.windowWarmGlowMat);
+        fw1.position.set(-0.1, yBase + 0.125, 0.185);
+        const fw2 = new THREE.Mesh(paneGeo, this.windowWarmGlowMat);
+        fw2.position.set(0.1, yBase + 0.125, 0.185);
+        const sw = new THREE.Mesh(paneGeo, this.windowWarmGlowMat);
+        sw.position.set(0.185, yBase + 0.125, -0.02);
+        sw.rotation.y = Math.PI / 2;
+        group.add(fw1, fw2, sw);
+      } else if (assetName === 'building-market') {
+        const mw1 = new THREE.Mesh(paneGeo, this.commerceGoldGlowMat);
+        mw1.position.set(-0.11, yBase + 0.11, 0.19);
+        const mw2 = new THREE.Mesh(paneGeo, this.commerceGoldGlowMat);
+        mw2.position.set(0.11, yBase + 0.11, 0.19);
+        group.add(mw1, mw2);
+      } else if (assetName === 'building-wizard-tower') {
+        const aw1 = new THREE.Mesh(slitGeo, this.arcaneBeaconGlowMat);
+        aw1.position.set(0, yBase + 0.24, 0.13);
+        const aw2 = new THREE.Mesh(slitGeo, this.arcaneBeaconGlowMat);
+        aw2.position.set(0.12, yBase + 0.31, 0);
+        aw2.rotation.y = Math.PI / 2;
+        group.add(aw1, aw2);
+      } else if (
+        assetName === 'building-mill' ||
+        assetName === 'building-watermill' ||
+        assetName === 'building-farm' ||
+        assetName === 'building-sheep' ||
+        assetName === 'dirt-lumber' ||
+        assetName === 'building-mine'
+      ) {
+        const bw = new THREE.Mesh(paneGeo, this.windowWarmGlowMat);
+        bw.position.set(0.06, yBase + 0.105, 0.165);
+        group.add(bw);
+      } else if (assetName === 'building-port' || assetName === 'building-dock') {
+        const pw = new THREE.Mesh(paneGeo, this.commerceGoldGlowMat);
+        pw.position.set(0.09, yBase + 0.115, 0.175);
+        const quayOrb = new THREE.Mesh(orbGeo, this.commerceGoldGlowMat);
+        quayOrb.position.set(0.24, yBase + 0.12, 0.22);
+        group.add(pw, quayOrb);
+      } else if (assetName === 'building-archery' || assetName === 'building-tower' || assetName === 'unit-wall-tower') {
+        const tw = new THREE.Mesh(slitGeo, this.nightLanternGlowMat);
+        tw.position.set(0, yBase + 0.22, 0.12);
+        group.add(tw);
+      }
     }
 
     // Modular building attachments (independent of structural Nv. I-IV)
@@ -3253,6 +3418,358 @@ export class HexSceneController {
         const clockGlow = new THREE.Mesh(orbGeo3, this.nightLanternGlowMat);
         clockGlow.position.set(-0.24, yBase + 0.44, -0.18);
         group.add(crest, clockGlow);
+      }
+
+      return group;
+    }
+
+    // ==================== FAZENDA: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-farm') {
+      const fenceGeo = this.getSharedUpgradeGeo(
+        'farm-fence-rail',
+        () => new THREE.BoxGeometry(0.24, 0.022, 0.016)
+      );
+      const hayGeo = this.getSharedUpgradeGeo(
+        'farm-hay-bale',
+        () => new THREE.CylinderGeometry(0.026, 0.026, 0.046, 6)
+      );
+      const rail = new THREE.Mesh(fenceGeo, this.upgradeTimberMat);
+      rail.position.set(0.14, yBase + 0.018, 0.24);
+      const hay = new THREE.Mesh(hayGeo, this.upgradeGoldMat);
+      hay.position.set(0.21, yBase + 0.024, 0.16);
+      hay.rotation.z = Math.PI / 2;
+      group.add(rail, hay);
+
+      if (level >= 2) {
+        // Fazenda II — Granja Irrigada: canaletas de pedra com água, telheiro de ferramentas
+        const troughStoneGeo = this.getSharedUpgradeGeo(
+          'farm-trough-stone',
+          () => new THREE.BoxGeometry(0.068, 0.028, 0.24)
+        );
+        const troughWaterGeo = this.getSharedUpgradeGeo(
+          'farm-trough-water',
+          () => new THREE.BoxGeometry(0.044, 0.018, 0.225)
+        );
+        const trough = new THREE.Mesh(troughStoneGeo, this.upgradeStoneMat);
+        trough.position.set(-0.22, yBase + 0.012, -0.02);
+        const troughWater = new THREE.Mesh(troughWaterGeo, this.waterMat);
+        troughWater.position.set(-0.22, yBase + 0.02, -0.02);
+
+        const shedGeo = this.getSharedUpgradeGeo(
+          'farm-shed-body',
+          () => new THREE.BoxGeometry(0.13, 0.095, 0.11)
+        );
+        const shedRoofGeo = this.getSharedUpgradeGeo(
+          'farm-shed-roof',
+          () => new THREE.ConeGeometry(0.1, 0.072, 4)
+        );
+        const shed = new THREE.Mesh(shedGeo, this.upgradeTimberMat);
+        shed.position.set(0.23, yBase + 0.048, -0.14);
+        const shedRoof = new THREE.Mesh(shedRoofGeo, this.upgradeRoofMat);
+        shedRoof.position.set(0.23, yBase + 0.13, -0.14);
+        shedRoof.rotation.y = Math.PI / 4;
+        group.add(trough, troughWater, shed, shedRoof);
+      }
+
+      if (level >= 3) {
+        // Fazenda III — Latifúndio Agrícola: celeiro em pedra, silo com cúpula dourada e cata-vento
+        const barnGeo = this.getSharedUpgradeGeo(
+          'farm-granary-stone',
+          () => new THREE.BoxGeometry(0.15, 0.13, 0.13)
+        );
+        const barnRoofGeo = this.getSharedUpgradeGeo(
+          'farm-granary-roof',
+          () => new THREE.ConeGeometry(0.118, 0.085, 4)
+        );
+        const barn = new THREE.Mesh(barnGeo, this.upgradeStoneMat);
+        barn.position.set(-0.22, yBase + 0.065, -0.2);
+        const barnRoof = new THREE.Mesh(barnRoofGeo, this.upgradeRoofMat);
+        barnRoof.position.set(-0.22, yBase + 0.172, -0.2);
+        barnRoof.rotation.y = Math.PI / 4;
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const barnWin = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        barnWin.position.set(-0.22, yBase + 0.075, -0.132);
+
+        const vanePostGeo = this.getSharedUpgradeGeo(
+          'farm-vane-post',
+          () => new THREE.CylinderGeometry(0.012, 0.016, 0.24, 5)
+        );
+        const vaneCrossGeo = this.getSharedUpgradeGeo(
+          'farm-vane-blade',
+          () => new THREE.BoxGeometry(0.14, 0.016, 0.014)
+        );
+        const vanePost = new THREE.Mesh(vanePostGeo, this.upgradeDarkMetalMat);
+        vanePost.position.set(0.25, yBase + 0.12, 0.12);
+        const bladeA = new THREE.Mesh(vaneCrossGeo, this.upgradeCanvasMat);
+        bladeA.position.set(0.25, yBase + 0.22, 0.138);
+        bladeA.rotation.z = Math.PI / 4;
+        const bladeB = new THREE.Mesh(vaneCrossGeo, this.upgradeCanvasMat);
+        bladeB.position.set(0.25, yBase + 0.22, 0.138);
+        bladeB.rotation.z = -Math.PI / 4;
+
+        group.add(barn, barnRoof, barnWin, vanePost, bladeA, bladeB);
+      }
+
+      return group;
+    }
+
+    // ==================== MOINHO: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-mill') {
+      const sackGeo = this.getSharedUpgradeGeo(
+        'mill-flour-sack',
+        () => new THREE.CylinderGeometry(0.022, 0.026, 0.038, 6)
+      );
+      const s1 = new THREE.Mesh(sackGeo, this.upgradeCanvasMat);
+      s1.position.set(0.16, yBase + 0.019, 0.19);
+      const s2 = new THREE.Mesh(sackGeo, this.upgradeCanvasMat);
+      s2.position.set(0.21, yBase + 0.019, 0.16);
+      group.add(s1, s2);
+
+      if (level >= 2) {
+        // Moinho II — Moagem Aprimorada: base de pedra, ala de ensacamento e moega
+        const plinthGeo = this.getSharedUpgradeGeo(
+          'tier-plinth',
+          () => new THREE.CylinderGeometry(0.41, 0.44, 0.048, 6)
+        );
+        const plinth = new THREE.Mesh(plinthGeo, this.upgradeStoneMat);
+        plinth.position.set(0, plinthY + 0.018, 0);
+
+        const wingGeo = this.getSharedUpgradeGeo(
+          'tier-annex',
+          () => new THREE.BoxGeometry(0.16, 0.14, 0.16)
+        );
+        const wingRoofGeo = this.getSharedUpgradeGeo(
+          'tier-annex-roof',
+          () => new THREE.ConeGeometry(0.135, 0.1, 4)
+        );
+        const wing = new THREE.Mesh(wingGeo, this.upgradeStoneMat);
+        wing.position.set(0.24, yBase + 0.075, -0.12);
+        const wingRoof = new THREE.Mesh(wingRoofGeo, this.upgradeRoofMat);
+        wingRoof.position.set(0.24, yBase + 0.195, -0.12);
+        wingRoof.rotation.y = Math.PI / 4;
+
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const wingWin = new THREE.Mesh(winGeo, this.windowWarmGlowMat);
+        wingWin.position.set(0.24, yBase + 0.085, -0.036);
+        group.add(plinth, wing, wingRoof, wingWin);
+      }
+
+      if (level >= 3) {
+        // Moinho III — Complexo Moageiro: torre auxiliar com velas cruzadas e galpão de farinha
+        const towerGeo = this.getSharedUpgradeGeo(
+          'mill-tower-aux',
+          () => new THREE.CylinderGeometry(0.068, 0.082, 0.25, 6)
+        );
+        const capGeo = this.getSharedUpgradeGeo(
+          'mill-tower-cap',
+          () => new THREE.ConeGeometry(0.09, 0.11, 6)
+        );
+        const sailGeo = this.getSharedUpgradeGeo(
+          'mill-sail-bar',
+          () => new THREE.BoxGeometry(0.26, 0.03, 0.012)
+        );
+        const tower = new THREE.Mesh(towerGeo, this.upgradeStoneMat);
+        tower.position.set(-0.22, yBase + 0.125, -0.17);
+        const cap = new THREE.Mesh(capGeo, this.upgradeRoofMat);
+        cap.position.set(-0.22, yBase + 0.305, -0.17);
+        const sail1 = new THREE.Mesh(sailGeo, this.upgradeCanvasMat);
+        sail1.position.set(-0.22, yBase + 0.24, -0.085);
+        sail1.rotation.z = Math.PI / 4;
+        const sail2 = new THREE.Mesh(sailGeo, this.upgradeCanvasMat);
+        sail2.position.set(-0.22, yBase + 0.24, -0.085);
+        sail2.rotation.z = -Math.PI / 4;
+        const finialGeo = this.getSharedUpgradeGeo(
+          'mod-finial-sm',
+          () => new THREE.OctahedronGeometry(0.024, 0)
+        );
+        const crest = new THREE.Mesh(finialGeo, this.upgradeGoldMat);
+        crest.position.set(-0.22, yBase + 0.375, -0.17);
+        group.add(tower, cap, sail1, sail2, crest);
+      }
+
+      return group;
+    }
+
+    // ==================== MOINHO FLUVIAL: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-watermill') {
+      const dockPostGeo = this.getSharedUpgradeGeo(
+        'wm-dock-post',
+        () => new THREE.CylinderGeometry(0.015, 0.018, 0.1, 5)
+      );
+      const dockBeamGeo = this.getSharedUpgradeGeo(
+        'wm-dock-beam',
+        () => new THREE.BoxGeometry(0.14, 0.018, 0.05)
+      );
+      const dPost = new THREE.Mesh(dockPostGeo, this.upgradeTimberMat);
+      dPost.position.set(0.2, yBase + 0.05, 0.18);
+      const dBeam = new THREE.Mesh(dockBeamGeo, this.upgradeTimberMat);
+      dBeam.position.set(0.16, yBase + 0.024, 0.2);
+      group.add(dPost, dBeam);
+
+      if (level >= 2) {
+        // Moinho Fluvial II — Roda Dupla: píer em pedra + roda d'água lateral dupla + passadiço
+        const pierGeo = this.getSharedUpgradeGeo(
+          'wm-stone-pier',
+          () => new THREE.BoxGeometry(0.14, 0.08, 0.26)
+        );
+        const wheelRimGeo = this.getSharedUpgradeGeo(
+          'wm-wheel-drum',
+          () => new THREE.CylinderGeometry(0.095, 0.095, 0.036, 10)
+        );
+        const hubGeo = this.getSharedUpgradeGeo(
+          'wm-wheel-hub',
+          () => new THREE.CylinderGeometry(0.024, 0.024, 0.075, 6)
+        );
+        const pier = new THREE.Mesh(pierGeo, this.upgradeStoneMat);
+        pier.position.set(0.24, yBase + 0.035, -0.04);
+        const wheelOuter = new THREE.Mesh(wheelRimGeo, this.upgradeTimberMat);
+        wheelOuter.position.set(0.32, yBase + 0.095, 0.02);
+        wheelOuter.rotation.z = Math.PI / 2;
+        const wheelInner = new THREE.Mesh(wheelRimGeo, this.upgradeTimberMat);
+        wheelInner.position.set(0.32, yBase + 0.095, -0.1);
+        wheelInner.rotation.z = Math.PI / 2;
+        const hub = new THREE.Mesh(hubGeo, this.upgradeDarkMetalMat);
+        hub.position.set(0.32, yBase + 0.095, -0.04);
+        hub.rotation.z = Math.PI / 2;
+        group.add(pier, wheelOuter, wheelInner, hub);
+      }
+
+      if (level >= 3) {
+        // Moinho Fluvial III — Complexo Hidráulico: aqueduto com água + torre de turbina + farol de comportas
+        const aqBaseGeo = this.getSharedUpgradeGeo(
+          'wm-aq-base',
+          () => new THREE.BoxGeometry(0.082, 0.11, 0.28)
+        );
+        const aqWaterGeo = this.getSharedUpgradeGeo(
+          'wm-aq-water',
+          () => new THREE.BoxGeometry(0.052, 0.022, 0.268)
+        );
+        const aqBase = new THREE.Mesh(aqBaseGeo, this.upgradeStoneMat);
+        aqBase.position.set(-0.24, yBase + 0.055, -0.1);
+        const aqWater = new THREE.Mesh(aqWaterGeo, this.waterMat);
+        aqWater.position.set(-0.24, yBase + 0.115, -0.1);
+
+        const turretGeo = this.getSharedUpgradeGeo(
+          'wm-turret',
+          () => new THREE.CylinderGeometry(0.068, 0.082, 0.22, 6)
+        );
+        const roofGeo = this.getSharedUpgradeGeo(
+          'wm-turret-roof',
+          () => new THREE.ConeGeometry(0.09, 0.1, 6)
+        );
+        const turret = new THREE.Mesh(turretGeo, this.upgradeStoneMat);
+        turret.position.set(-0.22, yBase + 0.18, -0.2);
+        const roof = new THREE.Mesh(roofGeo, this.upgradeRoofMat);
+        roof.position.set(-0.22, yBase + 0.34, -0.2);
+
+        const orbGeo = this.getSharedUpgradeGeo(
+          'lantern-orb',
+          () => new THREE.SphereGeometry(0.028, 6, 5)
+        );
+        const sluiceBeacon = new THREE.Mesh(orbGeo, this.commerceGoldGlowMat);
+        sluiceBeacon.position.set(-0.22, yBase + 0.405, -0.2);
+        group.add(aqBase, aqWater, turret, roof, sluiceBeacon);
+      }
+
+      return group;
+    }
+
+    // ==================== PORTO: EVOLUÇÃO VISUAL Nv I–III ====================
+    if (assetName === 'building-port') {
+      const crateGeo = this.getSharedUpgradeGeo(
+        'port-crate',
+        () => new THREE.BoxGeometry(0.044, 0.038, 0.044)
+      );
+      const bollardGeo = this.getSharedUpgradeGeo(
+        'port-bollard',
+        () => new THREE.CylinderGeometry(0.015, 0.019, 0.05, 6)
+      );
+      const crate = new THREE.Mesh(crateGeo, this.upgradeTimberMat);
+      crate.position.set(0.19, yBase + 0.02, 0.17);
+      const bollard = new THREE.Mesh(bollardGeo, this.upgradeDarkMetalMat);
+      bollard.position.set(-0.18, yBase + 0.025, 0.26);
+      group.add(crate, bollard);
+
+      if (level >= 2) {
+        // Porto II — Cais Comercial: extensão de cais, galpão aduaneiro e guindaste portuário
+        const pierDeckGeo = this.getSharedUpgradeGeo(
+          'port-pier-deck',
+          () => new THREE.BoxGeometry(0.24, 0.024, 0.13)
+        );
+        const shedGeo = this.getSharedUpgradeGeo(
+          'port-shed-body',
+          () => new THREE.BoxGeometry(0.15, 0.11, 0.12)
+        );
+        const shedRoofGeo = this.getSharedUpgradeGeo(
+          'port-shed-roof',
+          () => new THREE.ConeGeometry(0.115, 0.08, 4)
+        );
+        const craneMastGeo = this.getSharedUpgradeGeo(
+          'port-crane-mast',
+          () => new THREE.CylinderGeometry(0.015, 0.02, 0.21, 5)
+        );
+        const craneBoomGeo = this.getSharedUpgradeGeo(
+          'port-crane-boom',
+          () => new THREE.BoxGeometry(0.15, 0.018, 0.018)
+        );
+
+        const deck = new THREE.Mesh(pierDeckGeo, this.upgradeTimberMat);
+        deck.position.set(0.16, yBase + 0.01, 0.23);
+        const shed = new THREE.Mesh(shedGeo, this.upgradeStoneMat);
+        shed.position.set(0.24, yBase + 0.055, -0.13);
+        const shedRoof = new THREE.Mesh(shedRoofGeo, this.upgradeRoofMat);
+        shedRoof.position.set(0.24, yBase + 0.15, -0.13);
+        shedRoof.rotation.y = Math.PI / 4;
+        const winGeo = this.getSharedUpgradeGeo(
+          'night-facade-win',
+          () => new THREE.BoxGeometry(0.042, 0.048, 0.016)
+        );
+        const shedWin = new THREE.Mesh(winGeo, this.commerceGoldGlowMat);
+        shedWin.position.set(0.24, yBase + 0.068, -0.068);
+
+        const mast = new THREE.Mesh(craneMastGeo, this.upgradeTimberMat);
+        mast.position.set(0.22, yBase + 0.11, 0.21);
+        const boom = new THREE.Mesh(craneBoomGeo, this.upgradeDarkMetalMat);
+        boom.position.set(0.26, yBase + 0.2, 0.25);
+        boom.rotation.z = 0.28;
+        boom.rotation.y = -0.35;
+        group.add(deck, shed, shedRoof, shedWin, mast, boom);
+      }
+
+      if (level >= 3) {
+        // Porto III — Porto Franco: farol portuário em pedra com cúpula iluminada e molhe nobre
+        const lhBodyGeo = this.getSharedUpgradeGeo(
+          'port-lh-body',
+          () => new THREE.CylinderGeometry(0.056, 0.076, 0.3, 8)
+        );
+        const lhLensGeo = this.getSharedUpgradeGeo(
+          'port-lh-lens',
+          () => new THREE.CylinderGeometry(0.044, 0.044, 0.055, 8)
+        );
+        const lhCapGeo = this.getSharedUpgradeGeo(
+          'port-lh-cap',
+          () => new THREE.ConeGeometry(0.068, 0.075, 8)
+        );
+        const lhBody = new THREE.Mesh(lhBodyGeo, this.upgradeStoneMat);
+        lhBody.position.set(-0.24, yBase + 0.15, -0.18);
+        const lhLens = new THREE.Mesh(lhLensGeo, this.commerceGoldGlowMat);
+        lhLens.position.set(-0.24, yBase + 0.325, -0.18);
+        const lhCap = new THREE.Mesh(lhCapGeo, this.upgradeRoofMat);
+        lhCap.position.set(-0.24, yBase + 0.39, -0.18);
+        const crestGeo = this.getSharedUpgradeGeo(
+          'tier3-crest',
+          () => new THREE.BoxGeometry(0.22, 0.032, 0.05)
+        );
+        const crest = new THREE.Mesh(crestGeo, this.upgradeGoldMat);
+        crest.position.set(0, yBase + 0.28, 0.18);
+        group.add(lhBody, lhLens, lhCap, crest);
       }
 
       return group;
@@ -4458,6 +4975,194 @@ export class HexSceneController {
           sub.add(tower, cap, torch);
           break;
         }
+        case 'compost_yard': {
+          const bin = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-compost-bin', () => new THREE.BoxGeometry(0.115, 0.044, 0.095)),
+            this.upgradeTimberMat
+          );
+          bin.position.set(0, 0.022, 0);
+          const mound = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-compost-mound', () => new THREE.SphereGeometry(0.042, 7, 5)),
+            this.upgradeFoliageMat
+          );
+          mound.scale.set(1.15, 0.65, 0.95);
+          mound.position.set(0, 0.036, 0);
+          const fork = new THREE.Mesh(postSmGeo, this.upgradeDarkMetalMat);
+          fork.position.set(0.052, 0.048, 0.038);
+          fork.rotation.z = -0.18;
+          sub.add(bin, mound, fork);
+          break;
+        }
+        case 'greenhouse': {
+          const sill = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gh-sill', () => new THREE.BoxGeometry(0.13, 0.026, 0.105)),
+            this.upgradeStoneMat
+          );
+          sill.position.set(0, 0.013, 0);
+          const glassBody = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gh-body', () => new THREE.BoxGeometry(0.118, 0.068, 0.092)),
+            this.waterMat
+          );
+          glassBody.position.set(0, 0.058, 0);
+          const glassRoof = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-gh-roof', () => new THREE.ConeGeometry(0.088, 0.056, 4)),
+            this.waterMat
+          );
+          glassRoof.position.set(0, 0.118, 0);
+          glassRoof.rotation.y = Math.PI / 4;
+          const growOrb = new THREE.Mesh(orbSmGeo, this.windowWarmGlowMat);
+          growOrb.position.set(0, 0.058, 0);
+          sub.add(sill, glassBody, glassRoof, growOrb);
+          break;
+        }
+        case 'millstones': {
+          const pad = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-ms-pad', () => new THREE.CylinderGeometry(0.064, 0.07, 0.02, 8)),
+            this.upgradeStoneMat
+          );
+          pad.position.set(0, 0.01, 0);
+          const wheelGeo = this.getSharedUpgradeGeo(
+            'mod-ms-wheel',
+            () => new THREE.CylinderGeometry(0.044, 0.044, 0.022, 10)
+          );
+          const stoneA = new THREE.Mesh(wheelGeo, this.upgradeStoneMat);
+          stoneA.position.set(-0.02, 0.055, 0);
+          stoneA.rotation.z = Math.PI / 2;
+          const stoneB = new THREE.Mesh(wheelGeo, this.upgradeStoneMat);
+          stoneB.position.set(0.026, 0.055, 0.015);
+          stoneB.rotation.z = Math.PI / 2;
+          const frame = new THREE.Mesh(postSmGeo, this.upgradeTimberMat);
+          frame.position.set(0, 0.052, -0.042);
+          sub.add(pad, stoneA, stoneB, frame);
+          break;
+        }
+        case 'flour_granary': {
+          const base = new THREE.Mesh(whBaseGeo, this.upgradeStoneMat);
+          base.scale.set(0.88, 0.88, 0.88);
+          base.position.set(0, 0.026, 0);
+          const loft = new THREE.Mesh(whLoftGeo, this.upgradeTimberMat);
+          loft.scale.set(0.88, 0.88, 0.88);
+          loft.position.set(0, 0.072, 0);
+          const roof = new THREE.Mesh(whRoofGeo, this.upgradeRoofMat);
+          roof.scale.set(0.88, 0.88, 0.88);
+          roof.position.set(0, 0.122, 0);
+          roof.rotation.y = Math.PI / 4;
+          const sack = new THREE.Mesh(crateSmGeo, this.upgradeCanvasMat);
+          sack.position.set(0.052, 0.015, 0.044);
+          sub.add(base, loft, roof, sack);
+          break;
+        }
+        case 'bakery_annex': {
+          const body = new THREE.Mesh(shopBodyGeo, this.upgradeStoneMat);
+          body.position.set(0, 0.04, 0);
+          const roof = new THREE.Mesh(shopRoofGeo, this.upgradeRoofMat);
+          roof.position.set(0, 0.112, 0);
+          roof.rotation.y = Math.PI / 4;
+          const ovenGlow = new THREE.Mesh(emberOrbGeo, this.upgradeEmberMat);
+          ovenGlow.scale.setScalar(0.82);
+          ovenGlow.position.set(0, 0.028, 0.048);
+          const chimney = new THREE.Mesh(postSmGeo, this.upgradeStoneMat);
+          chimney.position.set(-0.032, 0.11, -0.028);
+          const win = new THREE.Mesh(winSmGeo, this.windowWarmGlowMat);
+          win.position.set(0.046, 0.048, 0);
+          win.rotation.y = Math.PI / 2;
+          sub.add(body, roof, ovenGlow, chimney, win);
+          break;
+        }
+        case 'hydraulic_wheel': {
+          const trough = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-hw-trough', () => new THREE.BoxGeometry(0.11, 0.022, 0.11)),
+            this.waterMat
+          );
+          trough.position.set(0, 0.011, 0);
+          const wheel = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-hw-wheel', () => new THREE.CylinderGeometry(0.055, 0.055, 0.028, 10)),
+            this.upgradeTimberMat
+          );
+          wheel.position.set(0, 0.062, 0);
+          wheel.rotation.z = Math.PI / 2;
+          const axle = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-hw-axle', () => new THREE.CylinderGeometry(0.014, 0.014, 0.088, 6)),
+            this.upgradeDarkMetalMat
+          );
+          axle.position.set(0, 0.062, 0);
+          axle.rotation.z = Math.PI / 2;
+          sub.add(trough, wheel, axle);
+          break;
+        }
+        case 'sluice_gate': {
+          const pierGeo = this.getSharedUpgradeGeo(
+            'mod-sg-pier',
+            () => new THREE.BoxGeometry(0.032, 0.095, 0.05)
+          );
+          const pL = new THREE.Mesh(pierGeo, this.upgradeStoneMat);
+          pL.position.set(-0.042, 0.048, 0);
+          const pR = new THREE.Mesh(pierGeo, this.upgradeStoneMat);
+          pR.position.set(0.042, 0.048, 0);
+          const gate = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-sg-gate', () => new THREE.BoxGeometry(0.072, 0.052, 0.018)),
+            this.upgradeDarkMetalMat
+          );
+          gate.position.set(0, 0.042, 0);
+          const water = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-sg-water', () => new THREE.BoxGeometry(0.055, 0.016, 0.12)),
+            this.waterMat
+          );
+          water.position.set(0, 0.008, 0);
+          sub.add(pL, pR, gate, water);
+          break;
+        }
+        case 'customs_house': {
+          const body = new THREE.Mesh(shopBodyGeo, this.upgradeStoneMat);
+          body.position.set(0, 0.042, 0);
+          const roof = new THREE.Mesh(shopRoofGeo, this.upgradeGoldMat);
+          roof.position.set(0, 0.115, 0);
+          roof.rotation.y = Math.PI / 4;
+          const scaleFinial = new THREE.Mesh(finialSmGeo, this.upgradeGoldMat);
+          scaleFinial.position.set(0, 0.156, 0);
+          const win = new THREE.Mesh(winSmGeo, this.commerceGoldGlowMat);
+          win.position.set(0, 0.048, 0.048);
+          sub.add(body, roof, scaleFinial, win);
+          break;
+        }
+        case 'shipyard_slipway': {
+          const ramp = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-ss-ramp', () => new THREE.BoxGeometry(0.09, 0.018, 0.14)),
+            this.upgradeTimberMat
+          );
+          ramp.position.set(0, 0.012, 0);
+          ramp.rotation.x = 0.12;
+          const hull = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-ss-hull', () => new THREE.BoxGeometry(0.054, 0.042, 0.105)),
+            this.upgradeTimberMat
+          );
+          hull.position.set(0, 0.036, 0);
+          const derrick = new THREE.Mesh(postSmGeo, this.upgradeDarkMetalMat);
+          derrick.position.set(0.054, 0.052, -0.036);
+          const lantern = new THREE.Mesh(orbSmGeo, this.commerceGoldGlowMat);
+          lantern.position.set(0.054, 0.102, -0.036);
+          sub.add(ramp, hull, derrick, lantern);
+          break;
+        }
+        case 'harbor_chains': {
+          const capstanGeo = this.getSharedUpgradeGeo(
+            'mod-hc-capstan',
+            () => new THREE.CylinderGeometry(0.026, 0.032, 0.068, 6)
+          );
+          const cL = new THREE.Mesh(capstanGeo, this.upgradeStoneMat);
+          cL.position.set(-0.048, 0.034, 0);
+          const cR = new THREE.Mesh(capstanGeo, this.upgradeStoneMat);
+          cR.position.set(0.048, 0.034, 0);
+          const chainBar = new THREE.Mesh(
+            this.getSharedUpgradeGeo('mod-hc-chain', () => new THREE.BoxGeometry(0.11, 0.016, 0.016)),
+            this.upgradeDarkMetalMat
+          );
+          chainBar.position.set(0, 0.045, 0);
+          const beacon = new THREE.Mesh(orbSmGeo, this.commerceGoldGlowMat);
+          beacon.position.set(-0.048, 0.078, 0);
+          sub.add(cL, cR, chainBar, beacon);
+          break;
+        }
         default: {
           const _exhaustive: never = kind;
           void _exhaustive;
@@ -4548,7 +5253,13 @@ export class HexSceneController {
     this.renderer.toneMappingExposure = this.curExposure;
     this.scene.environmentIntensity = this.curEnvIntensity;
 
-    this.nightLanternGlowMat.emissiveIntensity = 0.08 + this.curNightGlow * 2.6;
+    this.nightLanternGlowMat.emissiveIntensity = 0.08 + this.curNightGlow * 2.75;
+    this.windowWarmGlowMat.emissiveIntensity = 0.04 + this.curNightGlow * 2.35;
+    this.commerceGoldGlowMat.emissiveIntensity = 0.06 + this.curNightGlow * 2.55;
+    this.arcaneBeaconGlowMat.emissiveIntensity = 0.08 + this.curNightGlow * 2.2;
+    const poolOpacity = Math.max(0, (this.curNightGlow - 0.14) * 0.62);
+    this.lightPoolsMat.opacity = poolOpacity;
+    this.lightPoolsMesh.visible = poolOpacity > 0.015 && this.lightPoolsMesh.count > 0;
     this.starsMat.opacity = this.curStarOpacity;
     this.starsPoints.visible = this.curStarOpacity > 0.02;
     this.updateSunDirection();
@@ -5269,6 +5980,8 @@ export class HexSceneController {
     >();
 
     const roadLampCoords: Array<{ x: number; y: number; z: number }> = [];
+    this.roadLampPoolAnchors = [];
+    this.cityLampPoolAnchors = [];
 
     for (const [k, node] of roadNodes.entries()) {
       const worldTile = worldState.hexes[k];
@@ -5513,15 +6226,15 @@ export class HexSceneController {
         );
       }
 
-      // Lv 4-5 roadside lanterns (and Lv 3 intersections)
-      if (def.visual.hasLanterns || (node.level === 3 && activeDirs.length >= 3)) {
+      // Lv 3-5 roadside lanterns (Lv 3 at connected roads, Lv 4-5 along road corridors)
+      if (def.visual.hasLanterns || (node.level === 3 && activeDirs.length >= 2)) {
         const lx = center.x + 0.21 * HEX_WORLD_SCALE;
         const lz = center.z - 0.21 * HEX_WORLD_SCALE;
         pushBoxPrism(
           lx,
           lz,
           roadSurfaceY,
-          topSurfaceY + 0.095 * HEX_WORLD_SCALE,
+          topSurfaceY + (node.level >= 5 ? 0.115 : 0.095) * HEX_WORLD_SCALE,
           0.015 * HEX_WORLD_SCALE,
           0.015 * HEX_WORLD_SCALE,
           1,
@@ -5530,8 +6243,15 @@ export class HexSceneController {
         );
         roadLampCoords.push({
           x: lx,
-          y: topSurfaceY + 0.115 * HEX_WORLD_SCALE,
+          y: topSurfaceY + (node.level >= 5 ? 0.135 : 0.115) * HEX_WORLD_SCALE,
           z: lz,
+        });
+        this.roadLampPoolAnchors.push({
+          x: lx,
+          y: topSurfaceY + 0.016 * HEX_WORLD_SCALE,
+          z: lz,
+          radius: (node.level >= 5 ? 0.86 : 0.68) * HEX_WORLD_SCALE,
+          colorHex: node.level >= 5 ? 0xffcf5c : 0xffaa3d,
         });
         if (node.level === 5) {
           const lx2 = center.x - 0.21 * HEX_WORLD_SCALE;
@@ -5540,7 +6260,7 @@ export class HexSceneController {
             lx2,
             lz2,
             roadSurfaceY,
-            topSurfaceY + 0.095 * HEX_WORLD_SCALE,
+            topSurfaceY + 0.115 * HEX_WORLD_SCALE,
             0.015 * HEX_WORLD_SCALE,
             0.015 * HEX_WORLD_SCALE,
             1,
@@ -5549,8 +6269,15 @@ export class HexSceneController {
           );
           roadLampCoords.push({
             x: lx2,
-            y: topSurfaceY + 0.115 * HEX_WORLD_SCALE,
+            y: topSurfaceY + 0.135 * HEX_WORLD_SCALE,
             z: lz2,
+          });
+          this.roadLampPoolAnchors.push({
+            x: lx2,
+            y: topSurfaceY + 0.016 * HEX_WORLD_SCALE,
+            z: lz2,
+            radius: 0.86 * HEX_WORLD_SCALE,
+            colorHex: 0xffcf5c,
           });
         }
       }
@@ -5768,11 +6495,19 @@ export class HexSceneController {
         lOrb.userData.sharedMat = true;
         lOrb.position.set(lx, citySurfaceY + 0.17 * HEX_WORLD_SCALE, lz);
         group.add(lPost, lOrb);
+        this.cityLampPoolAnchors.push({
+          x: pos.x + lx,
+          y: citySurfaceY + 0.015 * HEX_WORLD_SCALE,
+          z: pos.z + lz,
+          radius: (city.level >= 3 ? 1.15 : 0.92) * HEX_WORLD_SCALE,
+          colorHex: city.level >= 4 ? 0xffcf5c : 0xffb347,
+        });
       }
 
       this.citiesGroup.add(group);
     }
 
+    this.rebuildLightPools();
     this.wakeRenderLoop();
   }
 
@@ -6594,6 +7329,31 @@ export class HexSceneController {
     );
   }
 
+  private rebuildLightPools() {
+    const combined = [
+      ...this.cityLampPoolAnchors,
+      ...this.buildingLightPoolAnchors,
+      ...this.roadLampPoolAnchors,
+    ];
+    const count = Math.min(this.lightPoolCapacity, combined.length);
+    for (let i = 0; i < count; i++) {
+      const p = combined[i]!;
+      _dummy.position.set(p.x, p.y, p.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(p.radius, 1, p.radius);
+      _dummy.updateMatrix();
+      this.lightPoolsMesh.setMatrixAt(i, _dummy.matrix);
+      this.lightPoolsMesh.setColorAt(i, _colorTmp.setHex(p.colorHex));
+    }
+    this.lightPoolsMesh.count = count;
+    this.lightPoolsMesh.instanceMatrix.needsUpdate = true;
+    if (this.lightPoolsMesh.instanceColor) {
+      this.lightPoolsMesh.instanceColor.needsUpdate = true;
+    }
+    const poolOpacity = Math.max(0, (this.curNightGlow - 0.14) * 0.62);
+    this.lightPoolsMesh.visible = poolOpacity > 0.015 && count > 0;
+  }
+
   private rebuildLivingBuildingAnchors(
     worldState: HexWorldState,
     underSet: Set<string>
@@ -6601,6 +7361,7 @@ export class HexSceneController {
     this.allSmokeAnchors = [];
     this.allForgeAnchors = [];
     this.allBannerAnchors = [];
+    this.buildingLightPoolAnchors = [];
 
     const smokeAssets = new Set([
       'building-house',
@@ -6710,8 +7471,41 @@ export class HexSceneController {
           colorHex: ownerColor,
         });
       }
+
+      if (NIGHT_LANTERN_BUILDING_ASSETS.has(assetName)) {
+        const poolColor =
+          assetName === 'building-wizard-tower'
+            ? 0x67d4ff
+            : assetName === 'building-market' ||
+                assetName === 'building-port' ||
+                assetName === 'building-dock'
+              ? 0xffcf5c
+              : assetName === 'building-smelter'
+                ? 0xff8a3d
+                : 0xffb347;
+        const poolRadius =
+          assetName === 'building-castle' ||
+          assetName === 'building-townhall' ||
+          assetName === 'building-port' ||
+          assetName === 'building-market'
+            ? 1.32 * HEX_WORLD_SCALE
+            : assetName === 'building-village' ||
+                assetName === 'unit-mansion' ||
+                assetName === 'building-mill' ||
+                assetName === 'building-watermill'
+              ? 1.08 * HEX_WORLD_SCALE
+              : 0.85 * HEX_WORLD_SCALE;
+        this.buildingLightPoolAnchors.push({
+          x: pos.x,
+          y: surfaceY + 0.012 * HEX_WORLD_SCALE,
+          z: pos.z,
+          radius: poolRadius,
+          colorHex: poolColor,
+        });
+      }
     }
 
+    this.rebuildLightPools();
     this.refreshPrioritizedLivingAnchors(true);
   }
 
@@ -7531,6 +8325,10 @@ export class HexSceneController {
       materials.add(rm);
     }
     materials.add(this.nightLanternGlowMat);
+    materials.add(this.windowWarmGlowMat);
+    materials.add(this.commerceGoldGlowMat);
+    materials.add(this.arcaneBeaconGlowMat);
+    materials.add(this.lightPoolsMat);
     materials.add(this.upgradeStoneMat);
     materials.add(this.upgradeTimberMat);
     materials.add(this.upgradeRoofMat);
@@ -7594,7 +8392,12 @@ export class HexSceneController {
     this.forgeLightsMesh.dispose();
     this.bannersMesh.dispose();
     this.roadLanternsMesh.dispose();
+    this.lightPoolsMesh.dispose();
+    this.lightPoolTexture.dispose();
     this.particlesMesh.dispose();
+    this.roadLampPoolAnchors = [];
+    this.cityLampPoolAnchors = [];
+    this.buildingLightPoolAnchors = [];
 
     this.conquestWaves = [];
     this.unitMoveAnims = [];

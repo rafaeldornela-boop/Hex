@@ -413,12 +413,24 @@ test('all 64 road bitmasks resolve to exact path-*.glb geometry exits and bridge
     ...state.worldState,
     hexes: {
       ...state.worldState.hexes,
+      '0,0': {
+        ...state.worldState.hexes['0,0']!,
+        owner: 'player' as const,
+      },
+      '0,1': {
+        ...state.worldState.hexes['0,1']!,
+        owner: 'player' as const,
+      },
+      '0,2': {
+        ...state.worldState.hexes['0,2']!,
+        owner: 'player' as const,
+      },
       '0,3': {
         q: 0,
         r: 3,
         orientation: 90,
         structureIndex: idxOf('building-farm'),
-        owner: 'player',
+        owner: 'player' as const,
         terrainType: 'fertile' as const,
         resourceType: 'food' as const,
         resourceAmount: 10,

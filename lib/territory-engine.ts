@@ -361,11 +361,11 @@ const TERRAIN_EXPANSION_PROFILE: Record<
   TerrainType,
   { baseTurns: number; reqInfluence: number; workers: number }
 > = {
-  plains: { baseTurns: 1, reqInfluence: 4, workers: 1 },
-  fertile: { baseTurns: 1, reqInfluence: 5, workers: 1 },
-  water: { baseTurns: 2, reqInfluence: 6, workers: 1 },
-  forest: { baseTurns: 2, reqInfluence: 7, workers: 1 },
-  mountain: { baseTurns: 3, reqInfluence: 11, workers: 2 },
+  plains: { baseTurns: 2, reqInfluence: 4, workers: 1 },
+  fertile: { baseTurns: 2, reqInfluence: 5, workers: 1 },
+  water: { baseTurns: 3, reqInfluence: 6, workers: 1 },
+  forest: { baseTurns: 3, reqInfluence: 7, workers: 1 },
+  mountain: { baseTurns: 4, reqInfluence: 11, workers: 2 },
 };
 
 function getBuildingInfluenceProfile(
@@ -558,7 +558,7 @@ export function computeHexInfluence(params: {
   const turnsRequired = Math.max(
     1,
     Math.min(
-      4,
+      6,
       profile.baseTurns +
         distanceTurnPenalty +
         strategic.expansionExtraTurns -

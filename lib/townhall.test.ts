@@ -388,7 +388,6 @@ test('Prefeitura elevates terrain terrace cleanly and preserves baseTerrainAsset
     hillCoord.r,
     idxOf('building-townhall'),
     90,
-    0,
     HEX_ASSETS
   );
   assert.equal(placedWorld.hexes[hillKey].meta?.baseTerrainAsset, 'grass-hill');
@@ -407,7 +406,6 @@ test('Prefeitura elevates terrain terrace cleanly and preserves baseTerrainAsset
     loaded.worldState,
     hillCoord.q,
     hillCoord.r,
-    0,
     HEX_ASSETS
   );
   assert.equal(HEX_ASSETS[restoredWorld.hexes[hillKey].structureIndex]?.name, 'grass-hill');

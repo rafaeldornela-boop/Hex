@@ -189,6 +189,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
   const [kingdomModalTab, setKingdomModalTab] = useState<KingdomModalTab>('economy');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const turnLockRef = useRef<number>(0);
 
   useEffect(() => {
     if (
@@ -784,6 +785,11 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
   );
 
   const handleAdvanceTurn = useCallback(() => {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - turnLockRef.current < 240) {
+      return;
+    }
+    turnLockRef.current = now;
     if (kingdomStateRef.current.activeEvent) {
       gameAudio.playError();
       showToast('Resolva o evento ativo antes de avançar o turno.');
@@ -1269,6 +1275,15 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     controllerRef.current?.centerCamera();
   }, []);
 
+  const handleFocusHexCoord = useCallback(
+    (coord: AxialCoord) => {
+      gameAudio.playUiClick();
+      setSelectedHexSynced(coord);
+      controllerRef.current?.focusOnCoord(coord);
+    },
+    [setSelectedHexSynced]
+  );
+
   const handleZoom = useCallback((delta: number) => {
     controllerRef.current?.zoomBy(delta);
   }, []);
@@ -1413,6 +1428,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         handleRotatePiece();
       } else if (e.code === 'Space') {
         e.preventDefault();
+        if (e.repeat) return;
         handleAdvanceTurn();
       } else if (e.code === 'Delete' || e.code === 'Backspace') {
         e.preventDefault();
@@ -1853,6 +1869,8 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         unlockedTechs={kingdomState.research.unlocked}
         activeEvent={kingdomState.activeEvent}
         activeEffects={kingdomState.activeEffects}
+        constructions={kingdomState.constructions}
+        expansions={kingdomState.expansions}
         autoTurnEnabled={autoTurnEnabled}
         commandModeActive={toolMode === 'command' && commandSource !== null}
         selectedIndex={selectedIndex}
@@ -1895,6 +1913,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
         onAdvanceTurn={handleAdvanceTurn}
         onToggleAutoTurn={handleToggleAutoTurn}
         onOpenKingdomModal={handleOpenKingdomModal}
+        onFocusHexCoord={handleFocusHexCoord}
         onSelectPiece={handleSelectPiece}
         onBuildOptionOnSelected={handleBuildOptionAtSelected}
         onCyclePiece={handleCyclePiece}

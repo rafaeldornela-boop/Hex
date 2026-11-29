@@ -353,9 +353,9 @@ test('module installation shares construction queue, preserves active building, 
   assert.equal(dem.nextState.worldState.hexes['1,0']?.modules, undefined);
 });
 
-test('all 46 building modules pass catalog integrity, compatible assets, effects, visual kinds, and hex-bound checks', () => {
+test('all 56 building modules pass catalog integrity, compatible assets, effects, visual kinds, and hex-bound checks', () => {
   const modules = Object.values(BUILDING_MODULES);
-  assert.equal(modules.length, 46);
+  assert.equal(modules.length, 56);
   assert.equal(isValidBuildingModuleId('nonexistent_module_id'), false);
 
   const sceneSource = readFileSync(
@@ -395,6 +395,9 @@ test('all 46 building modules pass catalog integrity, compatible assets, effects
       agg.maintenanceDelta !== 0 ||
       agg.urbanQualityBonus !== 0 ||
       agg.logisticsBonusPct !== 0 ||
+      agg.millingCapacityPct !== 0 ||
+      agg.riverIrrigationBonusPct !== 0 ||
+      agg.tradeBonusPct !== 0 ||
       agg.seasonalResilience !== 0 ||
       agg.winterResilience !== 0 ||
       agg.droughtResilience !== 0 ||

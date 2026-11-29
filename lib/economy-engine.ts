@@ -1303,7 +1303,12 @@ export function computeTurnEconomyBreakdown(params: {
           : DEFAULT_ADJACENCY_CONFIG.mill.millGrainCapacity;
         const capScale = item.stats.production.food / Math.max(1, item.stats.baseDef.production.food);
         const cap = hasWater
-          ? baseCap * capScale * workerRatio * damageMult * item.chainAdj.netMultiplier
+          ? baseCap *
+            capScale *
+            (1 + item.modEff.millingCapacityPct) *
+            workerRatio *
+            damageMult *
+            item.chainAdj.netMultiplier
           : 0;
         pass1Mills.push({
           key: item.key,
@@ -1690,6 +1695,7 @@ export function computeTurnEconomyBreakdown(params: {
       const cap = hasWater
         ? baseCap *
           capScale *
+          (1 + item.modEff.millingCapacityPct) *
           workerRatio *
           starvationFactor *
           damageMult *
@@ -1769,7 +1775,10 @@ export function computeTurnEconomyBreakdown(params: {
       const processedGrain = grainChain.grainProcessedByMillKey[po.item.key] ?? 0;
       po.actualProduction.food = grainChain.processedFoodByMillKey[po.item.key] ?? 0;
       po.actualProduction.gold =
-        (grainChain.processedGoldByMillKey[po.item.key] ?? 0) +
+        Math.round(
+          (grainChain.processedGoldByMillKey[po.item.key] ?? 0) *
+            (1 + po.item.modEff.prodPct.gold)
+        ) +
         (processedGrain > 0 && po.workerRatio > 0
           ? po.item.districtGoldFlat + po.item.modEff.flatGold
           : 0);
@@ -2419,6 +2428,17 @@ export function computeTurnEconomyBreakdown(params: {
           routeSummaryPt,
           moduleCommerceNotePt: mRep.moduleCommerceNotePt ?? null,
         };
+      }
+    } else if (item.assetName === 'building-port') {
+      const totalPortStorage = item.stats.storageBonus + item.modEff.storageGeneralBonus;
+      const portTradePct = 6 + (item.level - 1) * 3 + item.modEff.tradeBonusPct;
+      resourceOriginPt = 'Comércio marítimo & rota costeira';
+      capacitySummaryPt = `Armazém: +${totalPortStorage} · Bônus comercial: +${portTradePct}% · Nv.${item.level}`;
+      if (item.modEff.tradeBonusPct > 0) {
+        bonusSummaryPt.push(`Alfândega Marítima (+${item.modEff.tradeBonusPct}% câmbio comercial)`);
+      }
+      if (item.installedModules.includes('port_shipyard_slipway')) {
+        bonusSummaryPt.push('Estaleiro Naval (+logística e defesa)');
       }
     } else if (
       item.assetName === 'building-archery' ||

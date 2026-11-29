@@ -23,6 +23,13 @@ export type BuildingModuleId =
   | 'farm_irrigation'
   | 'farm_barn'
   | 'farm_seed_vault'
+  | 'farm_fertilizer_compost'
+  | 'farm_greenhouse'
+  | 'mill_stone_grinders'
+  | 'mill_flour_granary'
+  | 'mill_bakery_annex'
+  | 'watermill_hydraulic_wheel'
+  | 'watermill_sluice_channel'
   | 'lumber_drying_yard'
   | 'lumber_workshop'
   | 'lumber_carts'
@@ -43,6 +50,9 @@ export type BuildingModuleId =
   | 'port_crane'
   | 'port_lighthouse'
   | 'port_expanded_dock'
+  | 'port_customs_house'
+  | 'port_shipyard_slipway'
+  | 'port_harbor_chains'
   | 'res_extension'
   | 'res_well'
   | 'res_lighting'
@@ -73,6 +83,13 @@ export type BuildingModuleVisualKind =
   | 'irrigation_canal'
   | 'barn'
   | 'seed_vault'
+  | 'compost_yard'
+  | 'greenhouse'
+  | 'millstones'
+  | 'flour_granary'
+  | 'bakery_annex'
+  | 'hydraulic_wheel'
+  | 'sluice_gate'
   | 'drying_yard'
   | 'wood_workshop'
   | 'timber_carts'
@@ -93,6 +110,9 @@ export type BuildingModuleVisualKind =
   | 'port_crane'
   | 'port_lighthouse'
   | 'expanded_dock'
+  | 'customs_house'
+  | 'shipyard_slipway'
+  | 'harbor_chains'
   | 'residential_wing'
   | 'stone_well'
   | 'street_lighting'
@@ -154,6 +174,9 @@ export interface BuildingModuleEffect {
   winterResilience?: number;
   droughtResilience?: number;
   rainStormResilience?: number;
+  millingCapacityPct?: number;
+  riverIrrigationBonusPct?: number;
+  tradeBonusPct?: number;
   regionalWeights?: Partial<Record<RegionalSpecializationId, number>>;
 }
 
@@ -218,6 +241,9 @@ export interface AggregatedTileModuleEffects {
   winterResilience: number;
   droughtResilience: number;
   rainStormResilience: number;
+  millingCapacityPct: number;
+  riverIrrigationBonusPct: number;
+  tradeBonusPct: number;
   regionalWeights: Partial<Record<RegionalSpecializationId, number>>;
 }
 
@@ -312,6 +338,119 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
       regionalWeights: { agricultural: 3 },
     },
     visual: { kind: 'seed_vault', footprintRadius: 0.08, defaultOffset: [0.25, -0.2] },
+  },
+  farm_fertilizer_compost: {
+    id: 'farm_fertilizer_compost',
+    category: 'agro',
+    labelPt: 'Composteira / Adubo',
+    summaryPt: '+18% Alimento (grãos) · +15% proteção contra seca · +2 Vocação Agrícola',
+    compatibleAssets: ['building-farm'],
+    baseCost: makeCost({ gold: 105, wood: 14, stone: 10 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      prodPct: { food: 0.18 },
+      droughtResilience: 0.15,
+      regionalWeights: { agricultural: 2 },
+    },
+    visual: { kind: 'compost_yard', footprintRadius: 0.08, defaultOffset: [0.24, 0.23] },
+  },
+  farm_greenhouse: {
+    id: 'farm_greenhouse',
+    category: 'agro',
+    labelPt: 'Estufa Agrícola',
+    summaryPt: '+20% Alimento · +35% proteção no inverno · +1 Ciência',
+    compatibleAssets: ['building-farm'],
+    baseCost: makeCost({ gold: 165, wood: 20, stone: 16, metal: 2 }),
+    buildTimeTurns: 3,
+    requiredTech: 'construction',
+    effects: {
+      prodPct: { food: 0.2 },
+      winterResilience: 0.35,
+      flatScience: 1,
+      seasonalResilience: 0.15,
+    },
+    visual: { kind: 'greenhouse', footprintRadius: 0.085, defaultOffset: [-0.24, -0.22] },
+  },
+  mill_stone_grinders: {
+    id: 'mill_stone_grinders',
+    category: 'agro',
+    labelPt: 'Mós de Pedra Reforçadas',
+    summaryPt: '+22% Capacidade de moagem · +12% Alimento/Farinha',
+    compatibleAssets: ['building-mill', 'building-watermill'],
+    baseCost: makeCost({ gold: 125, wood: 14, stone: 22 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      prodPct: { food: 0.12 },
+      millingCapacityPct: 0.22,
+    },
+    visual: { kind: 'millstones', footprintRadius: 0.08, defaultOffset: [-0.31, -0.02] },
+  },
+  mill_flour_granary: {
+    id: 'mill_flour_granary',
+    category: 'agro',
+    labelPt: 'Celeiro de Farinha',
+    summaryPt: '+40 Armazém de Alimento · +12% Ouro na moagem · +15% proteção no inverno',
+    compatibleAssets: ['building-mill'],
+    baseCost: makeCost({ gold: 135, wood: 22, stone: 14 }),
+    buildTimeTurns: 2,
+    requiredTech: null,
+    effects: {
+      storageFoodBonus: 40,
+      prodPct: { gold: 0.12 },
+      winterResilience: 0.15,
+    },
+    visual: { kind: 'flour_granary', footprintRadius: 0.085, defaultOffset: [0.0, 0.32] },
+  },
+  mill_bakery_annex: {
+    id: 'mill_bakery_annex',
+    category: 'agro',
+    labelPt: 'Padaria Anexa',
+    summaryPt: '+4 Ouro fixo · +15% Ouro na moagem · +2 Qualidade Urbana',
+    compatibleAssets: ['building-mill', 'building-watermill'],
+    baseCost: makeCost({ gold: 155, wood: 18, stone: 18, metal: 2 }),
+    buildTimeTurns: 3,
+    requiredTech: 'trade',
+    effects: {
+      flatGold: 4,
+      prodPct: { gold: 0.15 },
+      urbanQualityBonus: 2,
+    },
+    visual: { kind: 'bakery_annex', footprintRadius: 0.085, defaultOffset: [0.23, 0.22] },
+  },
+  watermill_hydraulic_wheel: {
+    id: 'watermill_hydraulic_wheel',
+    category: 'agro',
+    labelPt: 'Roda Hidráulica Dupla',
+    summaryPt: '+30% Capacidade de moagem · +18% Alimento/Ouro · +10% Logística',
+    compatibleAssets: ['building-watermill'],
+    baseCost: makeCost({ gold: 165, wood: 24, stone: 14, metal: 4 }),
+    buildTimeTurns: 3,
+    requiredTech: 'engineering',
+    effects: {
+      millingCapacityPct: 0.3,
+      prodPct: { food: 0.18, gold: 0.18 },
+      logisticsBonusPct: 0.1,
+    },
+    visual: { kind: 'hydraulic_wheel', footprintRadius: 0.085, defaultOffset: [0.31, 0.0] },
+  },
+  watermill_sluice_channel: {
+    id: 'watermill_sluice_channel',
+    category: 'agro',
+    labelPt: 'Canal de Comporta',
+    summaryPt: '+25% proteção chuva/seca · +15% Irrigação p/ Fazendas vizinhas · +10% Alimento',
+    compatibleAssets: ['building-watermill'],
+    baseCost: makeCost({ gold: 140, wood: 16, stone: 20 }),
+    buildTimeTurns: 2,
+    requiredTech: 'agriculture',
+    effects: {
+      prodPct: { food: 0.1 },
+      rainStormResilience: 0.25,
+      droughtResilience: 0.25,
+      riverIrrigationBonusPct: 0.15,
+    },
+    visual: { kind: 'sluice_gate', footprintRadius: 0.085, defaultOffset: [-0.28, 0.12] },
   },
 
   // ======================== SERRARIA ========================
@@ -623,6 +762,55 @@ export const BUILDING_MODULES: Record<BuildingModuleId, BuildingModuleDefinition
       regionalWeights: { port: 4 },
     },
     visual: { kind: 'expanded_dock', footprintRadius: 0.095, defaultOffset: [-0.22, 0.22] },
+  },
+  port_customs_house: {
+    id: 'port_customs_house',
+    category: 'maritime',
+    labelPt: 'Alfândega Marítima',
+    summaryPt: '+20% Ouro · +4% Bônus Comercial · +3 Ouro fixo · +3 Vocação Portuária',
+    compatibleAssets: ['building-port'],
+    baseCost: makeCost({ gold: 185, wood: 20, stone: 22, metal: 3 }),
+    buildTimeTurns: 3,
+    requiredTech: 'trade',
+    effects: {
+      prodPct: { gold: 0.2 },
+      flatGold: 3,
+      tradeBonusPct: 4,
+      regionalWeights: { port: 3 },
+    },
+    visual: { kind: 'customs_house', footprintRadius: 0.085, defaultOffset: [0.0, 0.31] },
+  },
+  port_shipyard_slipway: {
+    id: 'port_shipyard_slipway',
+    category: 'maritime',
+    labelPt: 'Estaleiro Naval',
+    summaryPt: '+15% Ouro · +15% Logística · +3 Defesa portuária · +3 Vocação Portuária',
+    compatibleAssets: ['building-port'],
+    baseCost: makeCost({ gold: 220, wood: 32, stone: 16, metal: 5 }),
+    buildTimeTurns: 4,
+    requiredTech: 'engineering',
+    effects: {
+      prodPct: { gold: 0.15 },
+      logisticsBonusPct: 0.15,
+      defenseBonus: 3,
+      regionalWeights: { port: 3 },
+    },
+    visual: { kind: 'shipyard_slipway', footprintRadius: 0.09, defaultOffset: [0.24, 0.2] },
+  },
+  port_harbor_chains: {
+    id: 'port_harbor_chains',
+    category: 'maritime',
+    labelPt: 'Corrente de Proteção Portuária',
+    summaryPt: '+5 Defesa · +25% proteção em tempestades',
+    compatibleAssets: ['building-port'],
+    baseCost: makeCost({ gold: 150, wood: 12, stone: 18, metal: 6 }),
+    buildTimeTurns: 2,
+    requiredTech: 'military',
+    effects: {
+      defenseBonus: 5,
+      rainStormResilience: 0.25,
+    },
+    visual: { kind: 'harbor_chains', footprintRadius: 0.08, defaultOffset: [-0.26, -0.18] },
   },
 
   // ======================== RESIDÊNCIAS & CASTELO ========================
@@ -989,6 +1177,9 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     farm_irrigation: [-0.28, 0.14],
     farm_barn: [-0.26, -0.18],
     farm_seed_vault: [0.33, 0.06],
+    mill_stone_grinders: [-0.31, -0.02],
+    mill_flour_granary: [0.0, 0.32],
+    mill_bakery_annex: [0.23, 0.22],
   },
   'building-sheep': {
     farm_silo: [0.32, 0.04],
@@ -1000,7 +1191,11 @@ const ASSET_MODULE_SLOT_OVERRIDES: Partial<
     farm_silo: [0.24, -0.22],
     farm_irrigation: [-0.24, 0.22],
     farm_barn: [-0.25, -0.2],
-    farm_seed_vault: [0.25, 0.2],
+    farm_seed_vault: [0.0, -0.32],
+    mill_stone_grinders: [-0.31, -0.02],
+    mill_bakery_annex: [0.24, 0.22],
+    watermill_hydraulic_wheel: [0.31, 0.0],
+    watermill_sluice_channel: [0.0, 0.31],
   },
   'building-dock': {
     port_warehouse: [0.0, 0.3],
@@ -1235,6 +1430,9 @@ export function aggregateTileModuleEffects(
     winterResilience: 0,
     droughtResilience: 0,
     rainStormResilience: 0,
+    millingCapacityPct: 0,
+    riverIrrigationBonusPct: 0,
+    tradeBonusPct: 0,
     regionalWeights: {},
   };
 
@@ -1270,6 +1468,9 @@ export function aggregateTileModuleEffects(
     result.winterResilience += eff.winterResilience ?? 0;
     result.droughtResilience += eff.droughtResilience ?? 0;
     result.rainStormResilience += eff.rainStormResilience ?? 0;
+    result.millingCapacityPct += eff.millingCapacityPct ?? 0;
+    result.riverIrrigationBonusPct += eff.riverIrrigationBonusPct ?? 0;
+    result.tradeBonusPct += eff.tradeBonusPct ?? 0;
 
     if (eff.regionalWeights) {
       for (const specKey of Object.keys(eff.regionalWeights) as RegionalSpecializationId[]) {

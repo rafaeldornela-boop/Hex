@@ -134,6 +134,8 @@ export interface GameHudProps {
   unlockedTechs: TechId[];
   activeEvent: ActiveKingdomEvent | null;
   activeEffects: ActiveWorldEffect[];
+  constructions?: ActiveConstruction[];
+  expansions?: ActiveExpansion[];
   autoTurnEnabled: boolean;
   commandModeActive: boolean;
   selectedIndex: number;
@@ -176,6 +178,7 @@ export interface GameHudProps {
   onAdvanceTurn: () => void;
   onToggleAutoTurn: () => void;
   onOpenKingdomModal: (tab?: KingdomModalTab) => void;
+  onFocusHexCoord?: (coord: AxialCoord) => void;
   onSelectPiece: (index: number) => void;
   onBuildOptionOnSelected: (structureIndex: number) => void;
   onCyclePiece: (delta: number) => void;
@@ -443,6 +446,8 @@ const GameHud = memo(function GameHud({
   unlockedTechs,
   activeEvent,
   activeEffects,
+  constructions = [],
+  expansions = [],
   autoTurnEnabled,
   commandModeActive,
   selectedIndex,
@@ -485,6 +490,7 @@ const GameHud = memo(function GameHud({
   onAdvanceTurn,
   onToggleAutoTurn,
   onOpenKingdomModal,
+  onFocusHexCoord,
   onSelectPiece: _onSelectPiece,
   onBuildOptionOnSelected,
   onCyclePiece,
@@ -598,6 +604,74 @@ const GameHud = memo(function GameHud({
       mods.push(`+${selectedStrategicInfo.bonusFoodPerTurn} Alimento/t`);
     return `${selectedStrategicInfo.labelPt}${mods.length ? ` (${mods.join(' · ')})` : ''}`;
   }, [selectedStrategicInfo]);
+
+  const [mobileProjectsExpanded, setMobileProjectsExpanded] = useState(false);
+
+  const activeProjectItems = useMemo(() => {
+    const items: Array<{
+      id: string;
+      kind: 'build' | 'upgrade' | 'module' | 'expansion';
+      labelPt: string;
+      turnsRemaining: number;
+      totalTurns: number;
+      coord: AxialCoord;
+    }> = [];
+
+    for (const c of constructions) {
+      const asset = assets[c.structureIndex];
+      const def = asset ? getBuildingDefinition(asset.name) : null;
+      const baseName =
+        def?.labelPt ||
+        (asset ? getStructureDisplayInfo(asset.name).labelPt || formatHexDisplayName(asset.name) : 'Obra');
+      if (c.kind === 'upgrade') {
+        items.push({
+          id: c.id,
+          kind: 'upgrade',
+          labelPt: `${baseName} Nv.${toRomanLevel(c.targetLevel ?? 2)}`,
+          turnsRemaining: c.turnsRemaining,
+          totalTurns: c.totalTurns,
+          coord: { q: c.q, r: c.r },
+        });
+      } else if (c.kind === 'module') {
+        const modLabel =
+          c.moduleId && isValidBuildingModuleId(c.moduleId)
+            ? BUILDING_MODULES[c.moduleId].labelPt
+            : 'Módulo';
+        items.push({
+          id: c.id,
+          kind: 'module',
+          labelPt: modLabel,
+          turnsRemaining: c.turnsRemaining,
+          totalTurns: c.totalTurns,
+          coord: { q: c.q, r: c.r },
+        });
+      } else {
+        items.push({
+          id: c.id,
+          kind: 'build',
+          labelPt: baseName,
+          turnsRemaining: c.turnsRemaining,
+          totalTurns: c.totalTurns,
+          coord: { q: c.q, r: c.r },
+        });
+      }
+    }
+
+    for (const exp of expansions) {
+      if (exp.owner !== 'player') continue;
+      items.push({
+        id: exp.id,
+        kind: 'expansion',
+        labelPt: `Expansão (${exp.q},${exp.r})`,
+        turnsRemaining: exp.turnsRemaining,
+        totalTurns: exp.totalTurns,
+        coord: { q: exp.q, r: exp.r },
+      });
+    }
+
+    items.sort((a, b) => a.turnsRemaining - b.turnsRemaining || a.id.localeCompare(b.id));
+    return items;
+  }, [assets, constructions, expansions]);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
@@ -864,6 +938,98 @@ const GameHud = memo(function GameHud({
                     {activeEffects[0].titlePt} ({activeEffects[0].turnsRemaining}t)
                   </span>
                 </button>
+              )}
+
+              {activeProjectItems.length > 0 && (
+                <div
+                  data-testid="hud-active-projects"
+                  className="flex flex-col items-start gap-1 max-w-[calc(100vw-1.5rem)]"
+                >
+                  <button
+                    type="button"
+                    data-testid="hud-active-projects-toggle"
+                    onClick={() => setMobileProjectsExpanded((prev) => !prev)}
+                    className="sm:hidden inline-flex items-center gap-1.5 bg-[#fcf9f2]/96 border-2 border-[#3c3426] rounded-lg px-2 py-1 text-[11px] font-bold text-[#1f1a12] shadow-[0_2px_0_#3c3426] tabular-nums cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+                    <span>
+                      Em andamento ({activeProjectItems.length}) · {activeProjectItems[0].turnsRemaining}/
+                      {activeProjectItems[0].totalTurns}t
+                    </span>
+                    {mobileProjectsExpanded ? (
+                      <ChevronUp className="w-3 h-3 text-[#5c5140]" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3 text-[#5c5140]" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  <div
+                    className={`${
+                      mobileProjectsExpanded ? 'flex' : 'hidden sm:flex'
+                    } flex-col gap-1 bg-[#fcf9f2]/95 border-2 border-[#3c3426] rounded-xl px-2 py-1.5 shadow-[0_2px_0_#3c3426] min-w-[205px] max-w-[260px]`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-[#6e604a] px-0.5">
+                      <span>Obras & Expansões</span>
+                      <span className="tabular-nums">{activeProjectItems.length}</span>
+                    </div>
+                    {activeProjectItems.slice(0, 4).map((item) => {
+                      const pct = Math.max(
+                        12,
+                        Math.min(
+                          100,
+                          Math.round(
+                            ((item.totalTurns - item.turnsRemaining) / Math.max(1, item.totalTurns)) * 100
+                          )
+                        )
+                      );
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`hud-project-${item.kind}`}
+                          onClick={() => onFocusHexCoord?.(item.coord)}
+                          title={`Focar hex (${item.coord.q}, ${item.coord.r})`}
+                          className="w-full text-left rounded-lg px-1.5 py-1 bg-[#f4ede0] hover:bg-[#ebe1cd] border border-[#d6c9b0] transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#1f1a12]">
+                            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                              {item.kind === 'expansion' ? (
+                                <Flag className="w-3 h-3 text-sky-700 shrink-0" aria-hidden="true" />
+                              ) : item.kind === 'upgrade' ? (
+                                <ArrowUpCircle className="w-3 h-3 text-amber-700 shrink-0" aria-hidden="true" />
+                              ) : item.kind === 'module' ? (
+                                <Wrench className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <Hammer className="w-3 h-3 text-amber-700 shrink-0" aria-hidden="true" />
+                              )}
+                              <span className="truncate">{item.labelPt}</span>
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[10px] font-extrabold text-amber-900 bg-amber-100 border border-amber-300 rounded px-1 py-0.5 leading-none">
+                              {item.turnsRemaining}/{item.totalTurns}t
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 w-full rounded-full bg-[#dfd4be] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                item.kind === 'expansion'
+                                  ? 'bg-sky-600'
+                                  : item.kind === 'module'
+                                    ? 'bg-emerald-600'
+                                    : 'bg-amber-600'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {activeProjectItems.length > 4 && (
+                      <p className="text-[10px] font-semibold text-[#5c5140] px-1">
+                        +{activeProjectItems.length - 4} em andamento
+                      </p>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
 

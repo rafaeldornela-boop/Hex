@@ -460,6 +460,7 @@ export function findRoadCommerceRoutes(params: {
     minRoadLevel: number;
     levelSum: number;
     explicitSteps: number;
+    hasExplicitRoad: boolean;
     hasBridge: boolean;
     roughPenaltySum: number;
     hasRoughTerrain: boolean;
@@ -472,7 +473,8 @@ export function findRoadCommerceRoutes(params: {
   for (const entry of startEntries) {
     const node = traversable.get(entry.key)!;
     const initExplicit = node.isExplicitRoad || node.isBridge ? 1 : 0;
-    const initMinLvl = node.isExplicitRoad || node.isBridge ? node.level : 5;
+    const initHasExplicitRoad = node.isExplicitRoad;
+    const initMinLvl = node.isExplicitRoad ? node.level : 5;
     const initRough = node.terrainPenaltyPct > 0;
     const initHops = entry.viaOffRoadEntry ? 1 : 0;
     const state: SearchState = {
@@ -481,12 +483,14 @@ export function findRoadCommerceRoutes(params: {
       minRoadLevel: initMinLvl,
       levelSum: node.level,
       explicitSteps: initExplicit,
+      hasExplicitRoad: initHasExplicitRoad,
       hasBridge: node.isBridge,
       roughPenaltySum: node.terrainPenaltyPct,
       hasRoughTerrain: initRough,
       path: [entry.key],
     };
-    const score = initHops * 10 - initMinLvl * 0.5;
+    const effectiveInitLvl = initHasExplicitRoad ? initMinLvl : Math.min(initMinLvl, 2);
+    const score = initHops * 10 - effectiveInitLvl * 0.5;
     bestNodeScore.set(entry.key, score);
     queue.push(state);
   }
@@ -498,7 +502,10 @@ export function findRoadCommerceRoutes(params: {
     if (state.explicitSteps <= 0) return;
 
     const totalHops = Math.max(1, state.hops + extraExitHop);
-    const bottleneckLvl = Math.max(1, Math.min(5, state.minRoadLevel)) as RoadLevel;
+    const effectiveMinLvl = state.hasExplicitRoad
+      ? state.minRoadLevel
+      : Math.min(state.minRoadLevel, 2);
+    const bottleneckLvl = Math.max(1, Math.min(5, effectiveMinLvl)) as RoadLevel;
     const maxAllowedHops = ROAD_CATALOG[bottleneckLvl].commerceRangeHops;
     if (totalHops > maxAllowedHops) return;
 
@@ -573,11 +580,12 @@ export function findRoadCommerceRoutes(params: {
 
       const nextHops = cur.hops + 1;
       const nextExplicit = cur.explicitSteps + (nextNode.isExplicitRoad || nextNode.isBridge ? 1 : 0);
-      const nextMinLvl =
-        nextNode.isExplicitRoad || nextNode.isBridge
-          ? Math.min(cur.minRoadLevel, nextNode.level)
-          : cur.minRoadLevel;
-      const clampedMin = Math.max(1, Math.min(5, nextMinLvl)) as RoadLevel;
+      const nextHasExplicitRoad = cur.hasExplicitRoad || nextNode.isExplicitRoad;
+      const nextMinLvl = nextNode.isExplicitRoad
+        ? Math.min(cur.minRoadLevel, nextNode.level)
+        : cur.minRoadLevel;
+      const effectiveRangeLvl = nextHasExplicitRoad ? nextMinLvl : Math.min(nextMinLvl, 2);
+      const clampedMin = Math.max(1, Math.min(5, effectiveRangeLvl)) as RoadLevel;
       if (nextHops > ROAD_CATALOG[clampedMin].commerceRangeHops) continue;
 
       const nextScore = nextHops * 10 - clampedMin * 0.5;
@@ -591,6 +599,7 @@ export function findRoadCommerceRoutes(params: {
         minRoadLevel: nextMinLvl,
         levelSum: cur.levelSum + nextNode.level,
         explicitSteps: nextExplicit,
+        hasExplicitRoad: nextHasExplicitRoad,
         hasBridge: cur.hasBridge || nextNode.isBridge,
         roughPenaltySum: cur.roughPenaltySum + nextNode.terrainPenaltyPct,
         hasRoughTerrain: cur.hasRoughTerrain || nextNode.terrainPenaltyPct > 0,
