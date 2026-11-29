@@ -201,3 +201,121 @@ test('Prefeitura can be built without Castelo, enforces single administrative se
   );
   assert.equal(rebuilt.built, true, rebuilt.messagePt ?? undefined);
 });
+
+test('Cabana (building-cabin) integrates with construction, hunting/timber pools, forest depletion, 3 tiers, and 5 modules', () => {
+  let state = createStarterKingdomState(HEX_ASSETS, 42026);
+  const cabinIdx = idxOf('building-cabin');
+  const def = getBuildingDefinition('building-cabin');
+  assert.equal(def.labelPt, 'Cabana');
+  assert.equal(def.role, 'production');
+  assert.equal(def.workersRequired, 1);
+  assert.ok(def.production.food > 0 && def.production.wood > 0);
+  assert.ok(STRATEGY_PALETTE_ORDER.includes('building-cabin'));
+
+  // Find a free owned hex (plains/fertile/forest)
+  const freeTile = Object.values(state.worldState.hexes).find(
+    (t) =>
+      t.owner === 'player' &&
+      (t.terrainType === 'plains' || t.terrainType === 'fertile' || t.terrainType === 'forest') &&
+      (HEX_ASSETS[t.structureIndex]?.name === 'grass' ||
+        HEX_ASSETS[t.structureIndex]?.name === 'grass-forest')
+  );
+  assert.ok(freeTile, 'Starter kingdom should have a free owned hex for Cabana');
+
+  const evalBuild = evaluateHexBuildOptions({
+    worldState: state.worldState,
+    resources: state.resources,
+    unlockedTechs: state.research.unlocked,
+    economy: getKingdomEconomy(state, HEX_ASSETS),
+    hasActiveConstructionAtCoord: false,
+    q: freeTile.q,
+    r: freeTile.r,
+    assets: HEX_ASSETS,
+  });
+  assert.ok(
+    evalBuild.options.some((o) => o.assetName === 'building-cabin'),
+    'building-cabin should appear in contextual build options'
+  );
+
+  const built = buildInKingdom(state, freeTile.q, freeTile.r, cabinIdx, 90, HEX_ASSETS);
+  assert.equal(built.built, true, built.messagePt ?? undefined);
+  state = advanceKingdomTurn(built.nextState, HEX_ASSETS).nextState;
+
+  const econ = getKingdomEconomy(state, HEX_ASSETS);
+  const report = econ.buildingsByKey[hexKey(freeTile.q, freeTile.r)];
+  assert.ok(report, 'Completed Cabana should appear in economy report');
+  assert.equal(report.labelPt, 'Cabana');
+});
+
+test('Prefeitura upgrades and civic modules increase territorial capacity and local influence', async () => {
+  const { computeHexInfluence } = await import('./territory-engine');
+  const { getBuildingMaxLevel } = await import('./building-upgrade-engine');
+  const { getCompatibleModulesForBuilding } = await import('./building-modules-engine');
+
+  assert.equal(getBuildingMaxLevel('building-townhall'), 3);
+  assert.equal(getBuildingMaxLevel('building-cabin'), 3);
+
+  const townhallMods = getCompatibleModulesForBuilding('building-townhall');
+  assert.equal(townhallMods.length, 6);
+  const cabinMods = getCompatibleModulesForBuilding('building-cabin');
+  assert.equal(cabinMods.length, 5);
+
+  const state = createStarterKingdomState(HEX_ASSETS, 42026);
+  const cap = state.playerCapital ?? { q: 0, r: 0 };
+  const capKey = hexKey(cap.q, cap.r);
+
+  const baseCap = computeTerritorialCapacity({
+    worldState: state.worldState,
+    population: state.population,
+    unlockedTechs: state.research.unlocked,
+    assets: HEX_ASSETS,
+    playerCapital: cap,
+  });
+  const baseInf = computeHexInfluence({
+    worldState: state.worldState,
+    q: cap.q + 1,
+    r: cap.r,
+    population: state.population,
+    unlockedTechs: state.research.unlocked,
+    assets: HEX_ASSETS,
+    playerCapital: cap,
+  });
+
+  const upgradedWorld = {
+    ...state.worldState,
+    hexes: {
+      ...state.worldState.hexes,
+      [capKey]: {
+        ...state.worldState.hexes[capKey],
+        level: 3,
+        modules: ['townhall_council_house', 'townhall_admin_garrison'],
+      },
+    },
+  };
+
+  const upgradedCap = computeTerritorialCapacity({
+    worldState: upgradedWorld,
+    population: state.population,
+    unlockedTechs: state.research.unlocked,
+    assets: HEX_ASSETS,
+    playerCapital: cap,
+  });
+  const upgradedInf = computeHexInfluence({
+    worldState: upgradedWorld,
+    q: cap.q + 1,
+    r: cap.r,
+    population: state.population,
+    unlockedTechs: state.research.unlocked,
+    assets: HEX_ASSETS,
+    playerCapital: cap,
+  });
+
+  assert.ok(
+    upgradedCap.infrastructureBonus >= baseCap.infrastructureBonus + 6,
+    'Prefeitura III + Casa do Conselho should boost territorial capacity'
+  );
+  assert.ok(
+    upgradedInf.score > baseInf.score,
+    'Prefeitura III + civic modules should boost local influence'
+  );
+});

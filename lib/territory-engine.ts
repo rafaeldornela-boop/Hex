@@ -256,6 +256,29 @@ export function computeTerritorialCapacity(params: {
     const assetName = assets[tile.structureIndex]?.name ?? '';
     infrastructureBonus += INFRASTRUCTURE_CAPACITY_BONUS[assetName] ?? 0;
 
+    const tileLevel = Math.max(
+      1,
+      Math.round(
+        typeof tile.level === 'number'
+          ? tile.level
+          : typeof tile.meta?.level === 'number'
+            ? tile.meta.level
+            : 1
+      )
+    );
+    if (assetName === 'building-townhall') {
+      if (tileLevel >= 2) infrastructureBonus += 2;
+      if (tileLevel >= 3) infrastructureBonus += 2;
+    }
+
+    const tileModules = Array.isArray(tile.modules)
+      ? tile.modules
+      : Array.isArray(tile.meta?.modules)
+        ? tile.meta.modules
+        : [];
+    if (tileModules.includes('townhall_council_house')) infrastructureBonus += 2;
+    if (tileModules.includes('townhall_works_office')) infrastructureBonus += 1;
+
     if (ANCHOR_BUILDING_ASSETS.has(assetName) && !anchorSeen.has(key)) {
       anchorSeen.add(key);
       anchorCoords.push({ q: tile.q, r: tile.r });
@@ -368,7 +391,10 @@ function getBuildingInfluenceProfile(
   ) {
     return { power: 5, decay: 2 };
   }
-  if (assetName === 'building-house' || assetName === 'building-cabin') {
+  if (assetName === 'building-cabin') {
+    return { power: 4.5, decay: 1.5 };
+  }
+  if (assetName === 'building-house') {
     return { power: 3.5, decay: 1.5 };
   }
   if (
@@ -481,7 +507,33 @@ export function computeHexInfluence(params: {
     const assetName = assets[tile.structureIndex]?.name ?? '';
     const profile = getBuildingInfluenceProfile(assetName);
     if (profile) {
-      rawScore += Math.max(0, profile.power - d * profile.decay);
+      const tileLevel = Math.max(
+        1,
+        Math.round(
+          typeof tile.level === 'number'
+            ? tile.level
+            : typeof tile.meta?.level === 'number'
+              ? tile.meta.level
+              : 1
+        )
+      );
+      const tileModules = Array.isArray(tile.modules)
+        ? tile.modules
+        : Array.isArray(tile.meta?.modules)
+          ? tile.meta.modules
+          : [];
+      let extraPower = 0;
+      if (assetName === 'building-townhall') {
+        if (tileLevel >= 2) extraPower += 2.5;
+        if (tileLevel >= 3) extraPower += 2.5;
+      } else if (assetName === 'building-cabin' && tileLevel >= 3) {
+        extraPower += 1.0;
+      }
+      if (tileModules.includes('townhall_council_house')) extraPower += 2.0;
+      if (tileModules.includes('townhall_admin_garrison')) extraPower += 1.5;
+      if (tileModules.includes('cabin_tracking_post')) extraPower += 1.5;
+
+      rawScore += Math.max(0, profile.power + extraPower - d * profile.decay);
     } else if (d === 1) {
       rawScore += 1;
     }

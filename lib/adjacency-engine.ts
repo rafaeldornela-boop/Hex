@@ -1446,6 +1446,12 @@ export function evaluateWorldAdjacencyPools(params: {
         assetName,
         demand: config.sheep.pastureDemand,
       });
+    } else if (assetName === 'building-cabin') {
+      huntingConsumers.push({
+        key,
+        assetName,
+        demand: 3,
+      });
     }
 
     if (hasConstr && !(tile.forestDepleted && assetName === DEPLETED_FOREST_ASSET_NAME)) {
@@ -1545,6 +1551,29 @@ export function evaluateWorldAdjacencyPools(params: {
       const pOwner = terrainProviderOwnerByKey.get(n.key) ?? 'neutral';
       if (isProviderAccessibleToConsumer(pOwner, sheepOwner, owner)) {
         pastureEdges.push({ providerKey: n.key, consumerKey: c.key });
+      }
+    }
+  }
+
+  // Cabana-to-forest hunting edges (adjacent active forests)
+  for (const c of huntingConsumers) {
+    if (c.assetName !== 'building-cabin') continue;
+    const cabinTile = worldState.hexes[c.key];
+    if (!cabinTile) continue;
+    const cabinOwner = resolveTileOwner(cabinTile);
+    const neighbors = getHexNeighbors(
+      worldState,
+      cabinTile.q,
+      cabinTile.r,
+      assets,
+      underConstructionKeys,
+      config
+    );
+    for (const n of neighbors) {
+      if (!n.exists || !huntingProvSet.has(n.key)) continue;
+      const pOwner = terrainProviderOwnerByKey.get(n.key) ?? 'neutral';
+      if (isProviderAccessibleToConsumer(pOwner, cabinOwner, owner)) {
+        huntingEdges.push({ providerKey: n.key, consumerKey: c.key });
       }
     }
   }
@@ -2191,7 +2220,7 @@ export function resolveForestTimberChain(params: {
     key: string;
     q: number;
     r: number;
-    assetName: 'dirt-lumber' | 'building-smelter';
+    assetName: 'dirt-lumber' | 'building-smelter' | 'building-cabin';
     woodDemand: number;
     allowOwnTile: boolean;
   }>;
