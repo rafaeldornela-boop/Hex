@@ -23,6 +23,7 @@ import {
   PRODUCER_COMMERCE_CATEGORY,
   computeAdjacencyScaledEffect,
   computeBuildingChainAdjacency,
+  evaluatePortCommerceFlow,
   evaluateWorldAdjacencyPools,
   getForestWoodStock,
   getHexNeighbors,
@@ -34,6 +35,7 @@ import {
   type GrainProcessingChainResult,
   type LocalCommerceChainResult,
   type LocalCommerceProductCategory,
+  type PortCommerceFlowReport,
   type WorldAdjacencySummary,
 } from './adjacency-engine';
 import { getTechModifiers, type TechId } from './tech-engine';
@@ -68,6 +70,7 @@ import {
 } from './building-modules-engine';
 import {
   createInitialClimateWeather,
+  getFarmSeasonalCycleProfile,
   getSeasonEconomicProfile,
   type ActiveClimateWeather,
 } from './season-engine';
@@ -220,6 +223,7 @@ export interface TurnProductionBreakdown {
   adjacencyPools: WorldAdjacencySummary;
   grainChain: GrainProcessingChainResult;
   commerceChain: LocalCommerceChainResult;
+  portFlowByKey: Record<string, PortCommerceFlowReport>;
   forestWoodConsumptionsByKey: Record<string, number>;
   kingdomWoodFuelConsumed: number;
   buildingsByKey: Record<string, BuildingOperationReport>;
@@ -637,6 +641,18 @@ function hasAnyPositiveOutput(prod: BuildingProduction): boolean {
     prod.metal > 0 ||
     prod.science > 0
   );
+}
+
+/**
+ * Smooth diminishing-returns soft-cap for stacked positive multipliers.
+ * Leaves penalties (< 1) and normal early/mid-game multipliers (<= softKnee) completely untouched
+ * while preventing late-game multiplicative snowballing.
+ */
+function softCapMultiplier(rawMult: number, softKnee = 1.85, hardCap = 2.45): number {
+  if (!Number.isFinite(rawMult) || rawMult <= softKnee) return rawMult;
+  const headroom = Math.max(0.05, hardCap - softKnee);
+  const excess = rawMult - softKnee;
+  return Number((softKnee + (headroom * excess) / (excess + headroom)).toFixed(4));
 }
 
 export function computeTurnEconomyBreakdown(params: {
@@ -1105,6 +1121,76 @@ export function computeTurnEconomyBreakdown(params: {
     workOrders,
   });
 
+  // Level-scaled input helpers for Serraria and Fundição (upgrades improve efficiency per unit input while respecting real resource demand)
+  const getLumberTimberDemandPerTurn = (item: (typeof completedBuildings)[number]): number => {
+    const levelExtra = Math.max(0, item.level - 1) * 1.0;
+    const dryingDiscount = item.installedModules.includes('lumber_drying_yard') ? 1.0 : 0;
+    return Math.max(2.5, DEFAULT_ADJACENCY_CONFIG.lumber.timberInputPerTurn + levelExtra - dryingDiscount);
+  };
+
+  const getSmelterOreDemandPerTurn = (item: (typeof completedBuildings)[number]): number => {
+    const baseOre = item.bDef.inputConsumption?.ore ?? 0;
+    if (baseOre <= 0) return 0;
+    return baseOre + Math.max(0, item.level - 1);
+  };
+
+  const getSmelterFuelDemandPerTurn = (item: (typeof completedBuildings)[number]): number => {
+    const levelExtra = Math.max(0, item.level - 1) * 0.5;
+    const coolingDiscount = item.installedModules.includes('smelter_cooling') ? 0.4 : 0;
+    return Math.max(1.2, DEFAULT_ADJACENCY_CONFIG.smelter.woodFuelPerTurn + levelExtra - coolingDiscount);
+  };
+
+  const getMillConversionBonus = (item: (typeof completedBuildings)[number]): number => {
+    if (item.assetName === 'building-watermill') {
+      return item.level >= 3 ? 0.22 : item.level === 2 ? 0.12 : 0.04;
+    }
+    return item.level >= 3 ? 0.16 : item.level === 2 ? 0.08 : 0;
+  };
+
+  // Precompute hydraulic irrigation aura from operating Moinhos Fluviais (wires watermill_sluice_channel.riverIrrigationBonusPct)
+  const watermillIrrigationAuraByFarmKey: Record<
+    string,
+    { bonus: number; providerKeys: string[] }
+  > = {};
+  const watermillIrrigatedFarmsCountByKey: Record<string, { count: number; auraPct: number }> = {};
+  for (const wm of completedBuildings) {
+    if (wm.assetName !== 'building-watermill' || !wm.chainAdj.hasWaterAccess) continue;
+    const wmAssign = workerAlloc.assignmentsByKey[wm.key];
+    const wmWorkerRatio = wmAssign
+      ? computeWorkerProductionScale(wmAssign.assigned, wmAssign.required)
+      : 1;
+    if (wmWorkerRatio <= 0) continue;
+    const baseAura = wm.level >= 3 ? 0.16 : wm.level === 2 ? 0.12 : 0.08;
+    const modAura = wm.modEff.riverIrrigationBonusPct ?? 0;
+    const auraStrength = Math.min(0.28, (baseAura + modAura) * wmWorkerRatio);
+    let irrigatedCount = 0;
+    for (const n of getHexNeighbors(worldState, wm.tile.q, wm.tile.r, assets, underConstructionKeys)) {
+      if (!n.exists || !n.isCompleteBuilding || n.assetName !== 'building-farm' || n.owner !== owner) {
+        continue;
+      }
+      irrigatedCount += 1;
+      const existing = watermillIrrigationAuraByFarmKey[n.key];
+      if (!existing) {
+        watermillIrrigationAuraByFarmKey[n.key] = {
+          bonus: Number(auraStrength.toFixed(3)),
+          providerKeys: [wm.key],
+        };
+      } else {
+        const combined = Math.min(0.3, Math.max(existing.bonus, auraStrength) + Math.min(existing.bonus, auraStrength) * 0.35);
+        existing.bonus = Number(combined.toFixed(3));
+        existing.providerKeys.push(wm.key);
+      }
+    }
+    if (irrigatedCount > 0) {
+      watermillIrrigatedFarmsCountByKey[wm.key] = {
+        count: irrigatedCount,
+        auraPct: Math.round(auraStrength * 100),
+      };
+    }
+  }
+
+  const farmCycle = season ? getFarmSeasonalCycleProfile(season, weather.id) : null;
+
   // 1b. Resolve finite Forest timber & fuel extraction for Serrarias and Fundições
   const timberConsumers: Array<{
     key: string;
@@ -1127,7 +1213,7 @@ export function computeTurnEconomyBreakdown(params: {
         q: item.tile.q,
         r: item.tile.r,
         assetName: 'dirt-lumber',
-        woodDemand: DEFAULT_ADJACENCY_CONFIG.lumber.timberInputPerTurn * workerRatio,
+        woodDemand: getLumberTimberDemandPerTurn(item) * workerRatio,
         allowOwnTile: true,
       });
     } else if (item.assetName === 'building-smelter') {
@@ -1136,7 +1222,7 @@ export function computeTurnEconomyBreakdown(params: {
         q: item.tile.q,
         r: item.tile.r,
         assetName: 'building-smelter',
-        woodDemand: DEFAULT_ADJACENCY_CONFIG.smelter.woodFuelPerTurn * workerRatio,
+        woodDemand: getSmelterFuelDemandPerTurn(item) * workerRatio,
         allowOwnTile: false,
       });
     } else if (item.assetName === 'building-cabin') {
@@ -1180,7 +1266,7 @@ export function computeTurnEconomyBreakdown(params: {
     const workerRatio = assign
       ? computeWorkerProductionScale(assign.assigned, assign.required)
       : 1;
-    const neededFuel = DEFAULT_ADJACENCY_CONFIG.smelter.woodFuelPerTurn * workerRatio;
+    const neededFuel = getSmelterFuelDemandPerTurn(item) * workerRatio;
     const forestFuelUsed = forestTimber.timberSuppliedByConsumerKey[item.key] ?? 0;
     let kingdomFuelUsed = 0;
     if (forestFuelUsed < neededFuel && remainingKingdomWoodFuel > 0) {
@@ -1244,6 +1330,7 @@ export function computeTurnEconomyBreakdown(params: {
     assetName: 'building-mill' | 'building-watermill';
     processingCapacity: number;
     efficiencyMultiplier: number;
+    conversionBonus?: number;
   }> = [];
 
   for (const item of completedBuildings) {
@@ -1331,12 +1418,65 @@ export function computeTurnEconomyBreakdown(params: {
         effWeatherFood;
 
       if (item.assetName === 'building-farm') {
+        const wmAura = watermillIrrigationAuraByFarmKey[item.key]?.bonus ?? 0;
+        const winterReserveMitigation =
+          season === 'winter' && item.modEff.storageFoodBonus > 0 ? 0.18 : 0;
+        const effFarmSeason = farmCycle
+          ? computeResilientMultiplier(
+              farmCycle.grainYieldMult,
+              item.stats.seasonalResilience + seasonModResilience + winterReserveMitigation,
+              techMitigation + regionalFoodMitigation + wmAura * 0.5
+            )
+          : effSeasonFood;
+        const hasAdjMill = item.chainAdj.positiveNeighborKeys.some((k) => {
+          const nt = worldState.hexes[k];
+          const nAsset = nt ? assets[nt.structureIndex]?.name : '';
+          return nAsset === 'building-mill' || nAsset === 'building-watermill';
+        });
+        const cropLossMitigation = Math.min(
+          0.85,
+          item.stats.seasonalResilience +
+            Math.max(seasonModResilience, weatherModResilience) +
+            winterReserveMitigation +
+            (item.chainAdj.isIrrigated ? 0.2 : 0) +
+            wmAura * 0.75 +
+            techMitigation +
+            regionalFoodMitigation +
+            (hasAdjMill ? 0.12 : 0)
+        );
+        const cropLossFactor =
+          farmCycle && farmCycle.cropLossRisk > 0
+            ? 1 - farmCycle.cropLossRisk * (1 - cropLossMitigation)
+            : 1;
+        const effFarmWeather = computeResilientMultiplier(
+          weatherFoodMult,
+          item.stats.seasonalResilience + weatherModResilience,
+          waterMitigation + wmAura * 0.65
+        );
+        const farmClimateFactor =
+          (1 + item.modEff.prodPct.food + springSummerBonus) *
+          mods.foodMultiplier *
+          effectFoodMult *
+          effFarmSeason *
+          effFarmWeather *
+          cropLossFactor;
+        const farmPositiveScale = softCapMultiplier(
+          item.locationFactor *
+            item.logisticsFactor *
+            item.districtMultiplier *
+            item.chainAdj.netMultiplier *
+            (1 + wmAura),
+          1.85,
+          2.45
+        );
         const rawGrain =
           item.stats.production.food *
-          climateFactor *
-          rawScale *
-          item.chainAdj.terrainMultiplier *
-          item.chainAdj.netMultiplier;
+          farmClimateFactor *
+          farmPositiveScale *
+          workerRatio *
+          damageMult *
+          effectFactor *
+          item.chainAdj.terrainMultiplier;
         pass1Farms.push({
           key: item.key,
           q: item.tile.q,
@@ -1372,6 +1512,7 @@ export function computeTurnEconomyBreakdown(params: {
             item.logisticsFactor *
             item.districtMultiplier *
             (1 + item.modEff.prodPct.food),
+          conversionBonus: getMillConversionBonus(item),
         });
       } else if (item.assetName === 'building-sheep') {
         const pastureRatio =
@@ -1424,10 +1565,10 @@ export function computeTurnEconomyBreakdown(params: {
   });
   const starvationFactor = popDynamicsPreview.starvationFactor;
 
-  // 4. Compute input availability ratio (e.g. Ore -> Metal for Fundições)
+  // 4. Compute input availability ratio (e.g. Ore -> Metal for Fundições, scaled with building level)
   let totalOreDemand = 0;
   for (const item of completedBuildings) {
-    const reqOre = item.bDef.inputConsumption?.ore ?? 0;
+    const reqOre = getSmelterOreDemandPerTurn(item);
     if (reqOre <= 0) continue;
     const assign = workerAlloc.assignmentsByKey[item.key];
     const workerRatio = assign ? assign.ratio : 1;
@@ -1454,6 +1595,7 @@ export function computeTurnEconomyBreakdown(params: {
     assetName: 'building-mill' | 'building-watermill';
     processingCapacity: number;
     efficiencyMultiplier: number;
+    conversionBonus?: number;
   }> = [];
 
   interface PendingBuildingOutput {
@@ -1492,14 +1634,14 @@ export function computeTurnEconomyBreakdown(params: {
       ? computeWorkerProductionScale(assign.assigned, assign.required)
       : 1;
 
-    const reqOreInput = item.bDef.inputConsumption?.ore ?? 0;
+    const reqOreInput = getSmelterOreDemandPerTurn(item);
     const inputRatio = reqOreInput > 0 ? oreInputRatio : 1;
     const fuelInfo = smelterFuelByKey[item.key];
     const fuelRatio = item.assetName === 'building-smelter' ? (fuelInfo?.fuelRatio ?? 0) : 1;
 
     let timberRatio = 1;
     if (item.assetName === 'dirt-lumber') {
-      const neededTimber = DEFAULT_ADJACENCY_CONFIG.lumber.timberInputPerTurn * workerRatio;
+      const neededTimber = getLumberTimberDemandPerTurn(item) * workerRatio;
       const suppliedTimber = forestTimber.timberSuppliedByConsumerKey[item.key] ?? 0;
       timberRatio = neededTimber > 0 ? Math.min(1, suppliedTimber / neededTimber) : 0;
     }
@@ -1535,10 +1677,13 @@ export function computeTurnEconomyBreakdown(params: {
     const damagePct = Math.max(0, Math.min(65, damagedHexPenaltiesByKey[item.key] ?? 0));
     const damageMult = damagePct > 0 ? Math.max(0.35, (100 - damagePct) / 100) : 1;
 
+    const positiveStackedScale = softCapMultiplier(
+      item.locationFactor * item.logisticsFactor * item.districtMultiplier,
+      1.75,
+      2.3
+    );
     const combinedFactor =
-      item.locationFactor *
-      item.logisticsFactor *
-      item.districtMultiplier *
+      positiveStackedScale *
       workerRatio *
       inputRatio *
       fuelRatio *
@@ -1723,15 +1868,63 @@ export function computeTurnEconomyBreakdown(params: {
     };
 
     if (item.assetName === 'building-farm') {
+      const wmAura = watermillIrrigationAuraByFarmKey[item.key]?.bonus ?? 0;
+      const winterReserveMitigation =
+        season === 'winter' && item.modEff.storageFoodBonus > 0 ? 0.18 : 0;
+      const effFarmSeason = farmCycle
+        ? computeResilientMultiplier(
+            farmCycle.grainYieldMult,
+            item.stats.seasonalResilience + seasonModRes + winterReserveMitigation,
+            techAgriMitigation + regFoodMitigation + wmAura * 0.5
+          )
+        : effSeasonFood;
+      const hasAdjMill = item.chainAdj.positiveNeighborKeys.some((k) => {
+        const nt = worldState.hexes[k];
+        const nAsset = nt ? assets[nt.structureIndex]?.name : '';
+        return nAsset === 'building-mill' || nAsset === 'building-watermill';
+      });
+      const cropLossMitigation = Math.min(
+        0.85,
+        item.stats.seasonalResilience +
+          Math.max(seasonModRes, weatherModRes) +
+          winterReserveMitigation +
+          (item.chainAdj.isIrrigated ? 0.2 : 0) +
+          wmAura * 0.75 +
+          techAgriMitigation +
+          regFoodMitigation +
+          (hasAdjMill ? 0.12 : 0)
+      );
+      const cropLossFactor =
+        farmCycle && farmCycle.cropLossRisk > 0
+          ? 1 - farmCycle.cropLossRisk * (1 - cropLossMitigation)
+          : 1;
+      const effFarmWeather = computeResilientMultiplier(
+        weatherFoodMult,
+        item.stats.seasonalResilience + weatherModRes,
+        waterMitigation + wmAura * 0.65
+      );
+      const farmPositiveScale = softCapMultiplier(
+        item.locationFactor *
+          item.logisticsFactor *
+          item.districtMultiplier *
+          chainNetMult *
+          (1 + wmAura),
+        1.85,
+        2.45
+      );
       const rawGrain =
         item.stats.production.food *
         (1 + item.modEff.prodPct.food + springSummerFoodMod) *
         mods.foodMultiplier *
         effectFoodMult *
-        effSeasonFood *
-        effWeatherFood *
-        combinedFactor *
-        chainNetMult *
+        effFarmSeason *
+        effFarmWeather *
+        cropLossFactor *
+        farmPositiveScale *
+        workerRatio *
+        starvationFactor *
+        damageMult *
+        effectFactor *
         terrainMult;
       finalFarms.push({
         key: item.key,
@@ -1769,6 +1962,7 @@ export function computeTurnEconomyBreakdown(params: {
           item.logisticsFactor *
           item.districtMultiplier *
           (1 + item.modEff.prodPct.food),
+        conversionBonus: getMillConversionBonus(item),
       });
     }
 
@@ -1992,28 +2186,65 @@ export function computeTurnEconomyBreakdown(params: {
     owner,
   });
 
+  const portInputs: Array<{
+    key: string;
+    q: number;
+    r: number;
+    level: number;
+    roadLevel: number;
+    installedModules: string[];
+  }> = [];
+  for (const po of pendingOutputs) {
+    if (po.item.assetName === 'building-port') {
+      portInputs.push({
+        key: po.item.key,
+        q: po.item.tile.q,
+        r: po.item.tile.r,
+        level: po.item.level,
+        roadLevel: po.item.roadLevel,
+        installedModules: po.item.installedModules,
+      });
+    }
+  }
+  const portFlowByKey = evaluatePortCommerceFlow({
+    worldState,
+    ports: portInputs,
+    activeProducersByKey,
+    marketKeys: new Set(marketInputs.map((m) => m.key)),
+    roads,
+    cityCenters: activeCities.map((c) => ({ center: c.center, level: c.level })),
+    assets,
+    underConstructionKeys,
+    owner,
+  });
+
   for (const po of pendingOutputs) {
     if (po.item.assetName === 'building-market') {
       const marketRep = commerceChain.marketsByKey[po.item.key];
       const baseCommerceGold = marketRep?.commercialGold ?? 0;
+      const isIsolated = Boolean(marketRep?.isIsolated);
+      // Avoid double-counting Market module bonuses already modeled in solveLocalCommerceChain
+      const marketModuleRemainderPct = po.item.modEff.prodPct.gold * 0.5;
+      const externalMarketMult = isIsolated
+        ? 1.0
+        : softCapMultiplier(
+            (1 + marketModuleRemainderPct) *
+              mods.goldMultiplier *
+              effectGoldMult *
+              po.effSeasonGold *
+              po.effWeatherGold *
+              po.regCommerceMult *
+              po.item.logisticsFactor *
+              po.item.districtMultiplier,
+            1.55,
+            1.95
+          );
+      const flatBonus = isIsolated ? 0 : po.item.districtGoldFlat + po.item.modEff.flatGold;
       po.actualProduction = {
         gold:
           po.workerRatio > 0
-            ? Math.round(
-                baseCommerceGold *
-                  (1 + po.item.modEff.prodPct.gold) *
-                  mods.goldMultiplier *
-                  effectGoldMult *
-                  po.effSeasonGold *
-                  po.effWeatherGold *
-                  po.regCommerceMult *
-                  po.item.logisticsFactor *
-                  po.item.districtMultiplier *
-                  starvationFactor *
-                  effectFactor
-              ) +
-              po.item.districtGoldFlat +
-              po.item.modEff.flatGold
+            ? Math.round(baseCommerceGold * externalMarketMult * starvationFactor * effectFactor) +
+              flatBonus
             : 0,
         wood: 0,
         stone: 0,
@@ -2022,6 +2253,29 @@ export function computeTurnEconomyBreakdown(params: {
         metal: 0,
         science: 0,
       };
+    } else if (po.item.assetName === 'building-port') {
+      const portFlow = portFlowByKey[po.item.key];
+      if (portFlow) {
+        const portExternalMult = softCapMultiplier(
+          (1 + po.item.modEff.prodPct.gold) *
+            mods.goldMultiplier *
+            effectGoldMult *
+            po.effSeasonGold *
+            po.effWeatherGold *
+            po.regCommerceMult *
+            portFlow.throughputFactor,
+          1.75,
+          2.25
+        );
+        const portFlat = portFlow.isIsolated
+          ? 0
+          : po.item.districtGoldFlat + po.item.modEff.flatGold;
+        po.actualProduction.gold =
+          po.workerRatio > 0
+            ? Math.round(po.item.stats.production.gold * portExternalMult * po.combinedFactor) +
+              portFlat
+            : 0;
+      }
     }
   }
 
@@ -2068,7 +2322,7 @@ export function computeTurnEconomyBreakdown(params: {
       inputConsumed,
       oreUsed,
     } = po;
-    const reqOreInput = item.bDef.inputConsumption?.ore ?? 0;
+    const reqOreInput = getSmelterOreDemandPerTurn(item);
 
     totalOreConsumed += oreUsed;
     buildingGoldGross += actualProduction.gold;
@@ -2082,7 +2336,32 @@ export function computeTurnEconomyBreakdown(params: {
     // Seasonal note for contextual UI
     let seasonalNotePt: string | null = null;
     if (seasonProfile) {
-      if (item.stats.production.food > 0) {
+      if (item.assetName === 'building-farm' && farmCycle) {
+        const wmAura = watermillIrrigationAuraByFarmKey[item.key]?.bonus ?? 0;
+        const effFarmSeasonNote = computeResilientMultiplier(
+          farmCycle.grainYieldMult,
+          item.stats.seasonalResilience + seasonModRes,
+          (unlockedTechs.includes('agriculture') ? 0.1 : 0) + wmAura * 0.5
+        );
+        const netFarmFactor = effFarmSeasonNote * effWeatherFood;
+        const pct = Math.round((netFarmFactor - 1) * 100);
+        const totalProtPct = Math.min(
+          85,
+          Math.round(
+            (item.stats.seasonalResilience +
+              Math.max(seasonModRes, weatherModRes) +
+              (item.chainAdj.isIrrigated ? 0.2 : 0) +
+              wmAura * 0.75) *
+              100
+          )
+        );
+        seasonalNotePt =
+          pct >= 0
+            ? `${farmCycle.phaseLabelPt}: +${pct}% Grão`
+            : `${farmCycle.phaseLabelPt}: ${pct}% Grão${
+                totalProtPct > 0 ? ` (protege ${totalProtPct}%)` : ''
+              }`;
+      } else if (item.stats.production.food > 0) {
         const netFoodFactor = effSeasonFood * effWeatherFood;
         if (Math.abs(netFoodFactor - 1) >= 0.04) {
           const pct = Math.round((netFoodFactor - 1) * 100);
@@ -2183,6 +2462,20 @@ export function computeTurnEconomyBreakdown(params: {
       status = 'partial';
       statusLabelPt = 'Parcial';
       reasonPt = 'Pesca compartilhada ou poluída';
+    } else if (
+      item.assetName === 'building-market' &&
+      commerceChain.marketsByKey[item.key]?.isIsolated
+    ) {
+      status = 'partial';
+      statusLabelPt = 'Isolado';
+      reasonPt = 'Sem produtores conectados por adjacência ou estrada (renda mínima)';
+    } else if (
+      item.assetName === 'building-port' &&
+      portFlowByKey[item.key]?.isIsolated
+    ) {
+      status = 'partial';
+      statusLabelPt = 'Isolado';
+      reasonPt = 'Porto sem estradas, Mercados ou produtores conectados (apenas taxas costeiras)';
     } else if (damagePct > 0) {
       status = 'partial';
       statusLabelPt = 'Parcial';
@@ -2253,6 +2546,15 @@ export function computeTurnEconomyBreakdown(params: {
       const consumedGrain = grainChain.grainConsumedByFarmKey[item.key] ?? 0;
       const excessGrain = grainChain.excessGrainByFarmKey[item.key] ?? 0;
       const irr = adjacencyPools.irrigationByKey[item.key];
+      const wmAuraInfo = watermillIrrigationAuraByFarmKey[item.key];
+      if (wmAuraInfo && wmAuraInfo.bonus > 0) {
+        bonusSummaryPt.push(
+          `Irrigação hidráulica do Moinho Fluvial (+${Math.round(wmAuraInfo.bonus * 100)}%)`
+        );
+        for (const pk of wmAuraInfo.providerKeys) {
+          positiveSet.add(pk);
+        }
+      }
       resourceOriginPt =
         getHexTerrainAndResource(item.tile.q, item.tile.r, item.tile).terrainType === 'fertile'
           ? 'Solo Fértil (100%)'
@@ -2270,13 +2572,22 @@ export function computeTurnEconomyBreakdown(params: {
       const millSpec = finalMills.find((m) => m.key === item.key);
       const procGrain = grainChain.grainProcessedByMillKey[item.key] ?? 0;
       const maxCap = Math.round(millSpec?.processingCapacity ?? 0);
-      capacitySummaryPt = `Capacidade: ${Math.round(procGrain)}/${maxCap} grão/t`;
+      const convBonusPct = Math.round((millSpec?.conversionBonus ?? 0) * 100);
+      capacitySummaryPt = `Capacidade: ${Math.round(procGrain)}/${maxCap} grão/t${
+        convBonusPct > 0 ? ` · Refino +${convBonusPct}%` : ''
+      }`;
       resourceOriginPt =
         procGrain > 0
           ? 'Grão: Fazenda adjacente'
           : item.assetName === 'building-watermill' && !item.chainAdj.hasWaterAccess
             ? 'Grão/Água: exige Água adjacente'
             : 'Grão: sem Fazenda adjacente';
+      const wmIrrInfo = watermillIrrigatedFarmsCountByKey[item.key];
+      if (item.assetName === 'building-watermill' && wmIrrInfo) {
+        bonusSummaryPt.push(
+          `Irriga ${wmIrrInfo.count} Fazenda(s) adjacente(s) (+${wmIrrInfo.auraPct}%)`
+        );
+      }
     } else if (item.assetName === 'building-sheep') {
       const pAlloc = adjacencyPools.pasture.consumersByKey[item.key];
       const alloc = pAlloc?.allocated ?? 0;
@@ -2544,8 +2855,20 @@ export function computeTurnEconomyBreakdown(params: {
     } else if (item.assetName === 'building-port') {
       const totalPortStorage = item.stats.storageBonus + item.modEff.storageGeneralBonus;
       const portTradePct = 6 + (item.level - 1) * 3 + item.modEff.tradeBonusPct;
-      resourceOriginPt = 'Comércio marítimo & rota costeira';
+      const portFlow = portFlowByKey[item.key];
+      resourceOriginPt = portFlow?.summaryPt ?? 'Comércio marítimo & rota costeira';
       capacitySummaryPt = `Armazém: +${totalPortStorage} · Bônus comercial: +${portTradePct}% · Nv.${item.level}`;
+      if (portFlow) {
+        for (const mk of portFlow.connectedMarketKeys) positiveSet.add(mk);
+        for (const pk of portFlow.connectedProducerKeys) positiveSet.add(pk);
+        if (portFlow.isIsolated) {
+          penaltySummaryPt.push('Porto isolado: conecte estradas, Mercados ou produtores');
+        } else if (portFlow.throughputFactor >= 1.05) {
+          bonusSummaryPt.push(
+            `Escoamento portuário (${Math.round(portFlow.throughputFactor * 100)}%)`
+          );
+        }
+      }
       if (item.modEff.tradeBonusPct > 0) {
         bonusSummaryPt.push(`Alfândega Marítima (+${item.modEff.tradeBonusPct}% câmbio comercial)`);
       }
@@ -2764,6 +3087,7 @@ export function computeTurnEconomyBreakdown(params: {
     adjacencyPools,
     grainChain,
     commerceChain,
+    portFlowByKey,
     forestWoodConsumptionsByKey: forestTimber.forestWoodConsumedByKey,
     kingdomWoodFuelConsumed: roundedKingdomWoodFuel,
     buildingsByKey,

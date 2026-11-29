@@ -64,8 +64,9 @@ function makeTile(
 
 function makeSandbox(
   tiles: PlacedHex[],
-  overrides: Partial<KingdomState> = {}
+  overrides: Partial<KingdomState> & { unlockedTechs?: KingdomState['research']['unlocked'] } = {}
 ): KingdomState {
+  const { unlockedTechs, ...restOverrides } = overrides;
   const base = createSandboxKingdomState();
   const hexes: Record<string, PlacedHex> = {};
   for (const t of tiles) {
@@ -77,15 +78,40 @@ function makeSandbox(
       ...base.worldState,
       worldCols: undefined,
       worldRows: undefined,
+      cash: 1500,
       hexes,
     },
     playerCapital: { q: 0, r: 0 },
-    cities: base.cities.map((c, idx) =>
-      idx === 0 ? { ...c, name: 'Auróra', center: { q: 0, r: 0 }, level: 4 } : c
-    ),
+    cities: [
+      {
+        id: 'city-0',
+        name: 'Auróra',
+        center: { q: 0, r: 0 },
+        owner: 'player',
+        foundedTurn: 1,
+        level: 4,
+        stageLabelPt: 'Cidade',
+        developmentScore: 72,
+        nextLevelScore: 96,
+        localPopulation: 24,
+        population: 24,
+        housingCapacity: 32,
+        growthPerTurn: 1,
+        availableWorkers: 12,
+        workersRequired: 8,
+        workersAssigned: 8,
+        urbanQualityScore: 6,
+        primarySpecialization: null,
+        specializations: [],
+        districts: [],
+        connectedCityIds: [],
+        networkId: null,
+        stabilityLabelPt: 'Estável',
+        growthBonusPct: 0,
+      },
+    ],
     resources: {
       ...base.resources,
-      gold: 800,
       wood: 500,
       stone: 400,
       food: 400,
@@ -93,16 +119,19 @@ function makeSandbox(
       metal: 200,
       science: 200,
     },
-    unlockedTechs: [
-      'agriculture',
-      'masonry',
-      'mining',
-      'construction',
-      'trade',
-      'engineering',
-    ],
+    research: {
+      ...base.research,
+      unlocked: unlockedTechs ?? [
+        'agriculture',
+        'masonry',
+        'mining',
+        'construction',
+        'trade',
+        'engineering',
+      ],
+    },
     population: 12,
-    ...overrides,
+    ...restOverrides,
   };
 }
 
@@ -184,7 +213,7 @@ test('Casa, Vila and Mansão expose coherent Nv I–III tiers, build times, requ
     r: 0,
     resources: lowState.resources,
     population: lowState.population,
-    unlockedTechs: lowState.unlockedTechs,
+    unlockedTechs: lowState.research.unlocked,
     availableWorkers: 10,
     hasActiveConstructionAtCoord: false,
     assets: HEX_ASSETS,
@@ -196,7 +225,7 @@ test('Casa, Vila and Mansão expose coherent Nv I–III tiers, build times, requ
 
   const unlockedState = makeSandbox([makeTile(0, 0, 'building-castle'), makeTile(1, 0, 'unit-mansion')], {
     population: 30,
-    roads: { '1,0': { owner: 'player', level: 1 } },
+    roads: { '1,0': { q: 1, r: 0, owner: 'player', level: 1 } },
   });
   const unlockedDelta = evaluateBuildingUpgrade({
     worldState: unlockedState.worldState,
@@ -296,8 +325,7 @@ test('all 9 new Casa, Vila, and Mansão modular upgrades stay bounded, integrate
   assert.equal(getBuildingLevel(state.worldState.hexes['1,0']), 1);
 
   const upg = upgradeBuildingInKingdom(state, 1, 0, HEX_ASSETS);
-  assert.equal(upg.upgraded, true);
-  assert.equal(upg.queued, true);
+  assert.equal(upg.started, true, upg.messagePt);
   state = upg.nextState;
   assert.equal(getConstructionAt(state, 1, 0)?.turnsRemaining, 2);
 
@@ -306,8 +334,7 @@ test('all 9 new Casa, Vila, and Mansão modular upgrades stay bounded, integrate
   assert.equal(state.worldState.hexes['1,0']?.level, 2);
 
   const modInstall = installBuildingModuleInKingdom(state, 1, 0, 'house_garden', HEX_ASSETS);
-  assert.equal(modInstall.installed, true);
-  assert.equal(modInstall.queued, true);
+  assert.equal(modInstall.started, true, modInstall.messagePt);
   state = modInstall.nextState;
   const modDur = BUILDING_MODULES.house_garden.buildTimeTurns;
   for (let i = 0; i < modDur; i++) {
@@ -346,7 +373,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
     worldState: s1.worldState,
     resources: s1.resources,
     population: s1.population,
-    unlockedTechs: s1.unlockedTechs,
+    unlockedTechs: s1.research.unlocked,
     units: s1.units,
     assets: HEX_ASSETS,
     cities: s1.cities,
@@ -356,7 +383,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
     worldState: s3.worldState,
     resources: s3.resources,
     population: s3.population,
-    unlockedTechs: s3.unlockedTechs,
+    unlockedTechs: s3.research.unlocked,
     units: s3.units,
     assets: HEX_ASSETS,
     cities: s3.cities,
@@ -384,7 +411,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
     existingCities: s1.cities,
     playerCapital: s1.playerCapital,
     population: s1.population,
-    unlockedTechs: s1.unlockedTechs,
+    unlockedTechs: s1.research.unlocked,
     assets: HEX_ASSETS,
     turn: 5,
   });
@@ -394,7 +421,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
     existingCities: s3.cities,
     playerCapital: s3.playerCapital,
     population: 18, // keep population fixed so growth boost comes from housing & urban quality
-    unlockedTechs: s3.unlockedTechs,
+    unlockedTechs: s3.research.unlocked,
     assets: HEX_ASSETS,
     turn: 5,
   });
@@ -412,7 +439,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
   const cap1 = computeTerritorialCapacity({
     worldState: s1.worldState,
     population: 18,
-    unlockedTechs: s1.unlockedTechs,
+    unlockedTechs: s1.research.unlocked,
     assets: HEX_ASSETS,
     cities: s1.cities,
     playerCapital: s1.playerCapital,
@@ -420,20 +447,20 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
   const cap3 = computeTerritorialCapacity({
     worldState: s3.worldState,
     population: 18,
-    unlockedTechs: s3.unlockedTechs,
+    unlockedTechs: s3.research.unlocked,
     assets: HEX_ASSETS,
     cities: s3.cities,
     playerCapital: s3.playerCapital,
   });
-  // Vila Lv3 (+2) + Mansão Lv3 (+2) + village_market_stall (+1) = +5 infra capacity
-  assert.equal(cap3.infrastructureBonus - cap1.infrastructureBonus, 5);
+  // Vila Lv3 (+1 + +2 = +3) + Mansão Lv3 (+1 + +2 = +3) + village_market_stall (+1) = +7 infra capacity
+  assert.equal(cap3.infrastructureBonus - cap1.infrastructureBonus, 7);
 
   const inf1 = computeHexInfluence({
     worldState: s1.worldState,
     q: 2,
     r: -1,
     population: 18,
-    unlockedTechs: s1.unlockedTechs,
+    unlockedTechs: s1.research.unlocked,
     assets: HEX_ASSETS,
     playerCapital: s1.playerCapital,
   });
@@ -442,7 +469,7 @@ test('housing evolution drives worker supply, market demand, food demand, urban 
     q: 2,
     r: -1,
     population: 18,
-    unlockedTechs: s3.unlockedTechs,
+    unlockedTechs: s3.research.unlocked,
     assets: HEX_ASSETS,
     playerCapital: s3.playerCapital,
   });

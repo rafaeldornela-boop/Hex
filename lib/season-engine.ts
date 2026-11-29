@@ -141,6 +141,75 @@ export function getSeasonEconomicProfile(season: SeasonId): SeasonEconomicProfil
   return SEASON_PROFILES[season] ?? SEASON_PROFILES.spring;
 }
 
+export interface FarmSeasonalCycleProfile {
+  phaseId: 'planting' | 'growing' | 'harvest' | 'dormant';
+  phaseLabelPt: string;
+  /** Seasonal grain yield multiplier specific to Farms (building-farm) */
+  grainYieldMult: number;
+  /** 0..0.25 unmitigated seasonal spoilage/crop-loss fraction (mitigated by irrigation, silos, upgrades, tech & agricultural region) */
+  cropLossRisk: number;
+  notePt: string;
+}
+
+/**
+ * Models the real annual agricultural cycle for Farms (`building-farm`):
+ * - Spring: sowing & early sprouts (near baseline yield)
+ * - Summer: strong vegetative growth (risk of drought loss on unirrigated plots)
+ * - Autumn: peak harvest surge (minor post-harvest waste without storage/mills or during storms)
+ * - Winter: soil dormancy & heavy yield drop (mitigated by greenhouses, silos, barns, tech & upgrades)
+ */
+export function getFarmSeasonalCycleProfile(
+  season: SeasonId,
+  weather: ClimateWeatherId = 'clear'
+): FarmSeasonalCycleProfile {
+  if (season === 'spring') {
+    return {
+      phaseId: 'planting',
+      phaseLabelPt: 'Plantio de Primavera',
+      grainYieldMult: weather === 'rain' ? 1.04 : 0.96,
+      cropLossRisk: weather === 'storm' ? 0.08 : 0,
+      notePt:
+        weather === 'rain'
+          ? 'Plantio regado pelas chuvas de primavera.'
+          : 'Fase de semeadura e brotos jovens.',
+    };
+  }
+  if (season === 'summer') {
+    return {
+      phaseId: 'growing',
+      phaseLabelPt: 'Maturação de Verão',
+      grainYieldMult: 1.14,
+      cropLossRisk: weather === 'drought_weather' ? 0.14 : weather === 'storm' ? 0.06 : 0,
+      notePt:
+        weather === 'drought_weather'
+          ? 'Estiagem ameaça a safra: irrigação e rios reduzem perdas.'
+          : 'Lavoura em maturação sob sol estival.',
+    };
+  }
+  if (season === 'autumn') {
+    return {
+      phaseId: 'harvest',
+      phaseLabelPt: 'Colheita de Outono',
+      grainYieldMult: 1.36,
+      cropLossRisk: weather === 'storm' ? 0.12 : 0.04,
+      notePt:
+        weather === 'storm'
+          ? 'Colheita farta com risco de perda na tempestade (silos/moinhos protegem).'
+          : 'Pico da safra anual: abasteça moinhos, celeiros e mercados antes do inverno.',
+    };
+  }
+  return {
+    phaseId: 'dormant',
+    phaseLabelPt: 'Entressafra de Inverno',
+    grainYieldMult: 0.54,
+    cropLossRisk: weather === 'frost' ? 0.14 : 0.06,
+    notePt:
+      weather === 'frost'
+        ? 'Geada severa na entressafra: estufas, silos e reservas sustentam a cidade.'
+        : 'Solo em repouso invernal: produção reduzida até o degelo.',
+  };
+}
+
 export function createInitialClimateWeather(): ActiveClimateWeather {
   return { ...CLEAR_CLIMATE_WEATHER };
 }

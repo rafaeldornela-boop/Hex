@@ -623,9 +623,10 @@ const GameHud = memo(function GameHud({
       const baseName =
         def?.labelPt ||
         (asset ? getStructureDisplayInfo(asset.name).labelPt || formatHexDisplayName(asset.name) : 'Obra');
+      const itemId = `${c.kind ?? 'build'}:${c.q},${c.r}:${c.moduleId ?? c.targetLevel ?? c.assetName}`;
       if (c.kind === 'upgrade') {
         items.push({
-          id: c.id,
+          id: itemId,
           kind: 'upgrade',
           labelPt: `${baseName} Nv.${toRomanLevel(c.targetLevel ?? 2)}`,
           turnsRemaining: c.turnsRemaining,
@@ -638,7 +639,7 @@ const GameHud = memo(function GameHud({
             ? BUILDING_MODULES[c.moduleId].labelPt
             : 'Módulo';
         items.push({
-          id: c.id,
+          id: itemId,
           kind: 'module',
           labelPt: modLabel,
           turnsRemaining: c.turnsRemaining,
@@ -647,7 +648,7 @@ const GameHud = memo(function GameHud({
         });
       } else {
         items.push({
-          id: c.id,
+          id: itemId,
           kind: 'build',
           labelPt: baseName,
           turnsRemaining: c.turnsRemaining,
@@ -660,7 +661,7 @@ const GameHud = memo(function GameHud({
     for (const exp of expansions) {
       if (exp.owner !== 'player') continue;
       items.push({
-        id: exp.id,
+        id: `expansion:${exp.q},${exp.r}`,
         kind: 'expansion',
         labelPt: `Expansão (${exp.q},${exp.r})`,
         turnsRemaining: exp.turnsRemaining,
@@ -1612,14 +1613,14 @@ const GameHud = memo(function GameHud({
                           type="button"
                           data-testid="mobile-build-road-selected"
                           onClick={onBuildRoadSelected}
-                          className={`min-h-[46px] px-3 rounded-xl font-display text-xs font-bold border-2 flex items-center justify-center gap-1.5 cursor-pointer ${
+                          className={`w-full min-h-[46px] px-3 rounded-xl font-display text-xs font-bold border-2 flex items-center justify-center gap-1.5 cursor-pointer ${
                             selectedRoadCheck.allowed
                               ? 'bg-[#2a2319] text-[#fcf9f2] border-[#1f1a12]'
                               : 'bg-[#efe8d8] text-[#5c5140] border-[#bcae96]'
                           }`}
                         >
                           <Route className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span className="truncate max-w-[160px]">{roadButtonLabel}</span>
+                          <span className="truncate">{roadButtonLabel}</span>
                         </button>
                       )}
                     </>

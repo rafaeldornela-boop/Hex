@@ -365,7 +365,12 @@ export function evaluateTradeInfrastructure(params: {
   let portCount = 0;
   let dockCount = 0;
   let hasLighthouse = false;
+  let hasHarborChains = false;
   let hasExchangeOrTradeCenter = false;
+  let hasCustomsHouse = false;
+  let portLevelBonusRoutes = 0;
+  let portLevelTariffDiscount = 0;
+  let roadConnectedPortCount = 0;
   let moduleTradeBonusPct = 0;
   let extraCapacity = 0;
 
@@ -381,6 +386,7 @@ export function evaluateTradeInfrastructure(params: {
     if (assetName === 'building-market') {
       marketCount += 1;
       extraCapacity += level >= 2 ? 1 : 0;
+      if (level >= 3) moduleTradeBonusPct += 4;
       if (modules.includes('market_expanded_stalls')) moduleTradeBonusPct += 5;
       if (modules.includes('market_exchange')) {
         moduleTradeBonusPct += 6;
@@ -394,16 +400,51 @@ export function evaluateTradeInfrastructure(params: {
     } else if (assetName === 'building-port') {
       portCount += 1;
       extraCapacity += 1;
+      if (level >= 2) {
+        portLevelBonusRoutes += 1;
+        moduleTradeBonusPct += 4;
+      }
+      if (level >= 3) {
+        portLevelBonusRoutes += 1;
+        moduleTradeBonusPct += 4;
+        portLevelTariffDiscount += 2;
+      }
+      const portHasRoad =
+        Boolean(roads?.[key]) ||
+        Boolean(roadConnectivity?.tileMetricsByKey[key]?.connectedToCity);
+      if (portHasRoad) {
+        roadConnectedPortCount += 1;
+        moduleTradeBonusPct += 4;
+      }
       if (modules.includes('port_lighthouse')) hasLighthouse = true;
+      if (modules.includes('port_harbor_chains')) {
+        hasHarborChains = true;
+        moduleTradeBonusPct += 2;
+      }
+      if (modules.includes('port_warehouse')) {
+        extraCapacity += 1;
+        moduleTradeBonusPct += 4;
+      }
       if (modules.includes('port_expanded_dock')) {
         extraCapacity += 1;
+        portLevelBonusRoutes += 1;
         moduleTradeBonusPct += 6;
+      }
+      if (modules.includes('port_customs_house')) {
+        hasCustomsHouse = true;
+        moduleTradeBonusPct += 6;
+      }
+      if (modules.includes('port_shipyard_slipway')) {
+        portLevelBonusRoutes += 1;
+        moduleTradeBonusPct += 4;
       }
       if (modules.includes('port_crane')) moduleTradeBonusPct += 4;
     } else if (assetName === 'building-dock') {
       dockCount += 1;
+      if (level >= 2) moduleTradeBonusPct += 3;
       if (modules.includes('port_lighthouse')) hasLighthouse = true;
       if (modules.includes('port_expanded_dock')) moduleTradeBonusPct += 5;
+      if (modules.includes('port_warehouse')) moduleTradeBonusPct += 3;
     }
   }
 
@@ -425,30 +466,36 @@ export function evaluateTradeInfrastructure(params: {
     (connectedCitiesCount >= 1 ? 1 : 0);
 
   const maritimeRouteCapacity = hasMaritimeCapability
-    ? portCount + (dockCount > 0 && portCount === 0 ? 1 : 0) + (hasTradeTech ? 1 : 0)
+    ? portCount +
+      (dockCount > 0 && portCount === 0 ? 1 : 0) +
+      Math.min(4, portLevelBonusRoutes) +
+      (hasTradeTech ? 1 : 0)
     : 0;
 
   const totalRouteCapacity = landRouteCapacity + maritimeRouteCapacity + Math.floor(extraCapacity / 2);
 
   const connectivityBonusPct = Math.min(
-    40,
+    42,
     marketCount * 6 +
-      portCount * 7 +
+      portCount * 6 +
+      Math.min(8, roadConnectedPortCount * 4) +
       Math.min(10, roadTileCount * 2) +
       maxRoadLevel * 2 +
       connectedCitiesCount * 5
   );
 
   const tariffDiscountPct = Math.min(
-    8,
+    12,
     (hasTradeTech ? 3 : 0) +
       (hasExchangeOrTradeCenter ? 3 : 0) +
+      (hasCustomsHouse ? 2 : 0) +
+      Math.min(2, portLevelTariffDiscount) +
       (connectedCitiesCount >= 1 ? 2 : 0)
   );
 
   const efficiencyBonusPct = Math.min(
-    45,
-    connectivityBonusPct + moduleTradeBonusPct + (hasTradeTech ? 8 : 0)
+    48,
+    connectivityBonusPct + moduleTradeBonusPct + (hasTradeTech ? 8 : 0) + (hasHarborChains ? 2 : 0)
   );
 
   return {

@@ -376,20 +376,24 @@ export function evaluateRegionalWorld(params: {
 
       if (!isComplete) continue;
 
+      const lv = getBuildingLevel(tile);
+      const levelScale = 1 + Math.max(0, lv - 1) * 0.32;
+      const tileRoadLevel = roads[key]?.level ?? 0;
+
       if (AGRI_BUILDINGS.has(assetName)) {
-        scores.agricultural += 5.4 * weight + (connected ? 1.6 : 0);
+        scores.agricultural += 5.4 * levelScale * weight + (connected ? 1.6 : 0);
         agriKeys.push(key);
       }
       if (MINING_BUILDINGS.has(assetName)) {
-        scores.mining += 6.2 * weight + (connected ? 1.6 : 0);
+        const smelterBonus = assetName === 'building-smelter' ? 1.12 : 1.0;
+        scores.mining += 6.2 * smelterBonus * levelScale * weight + (connected ? 1.6 : 0);
         miningKeys.push(key);
       }
       if (FOREST_BUILDINGS.has(assetName)) {
-        scores.forestry += 6.2 * weight + (connected ? 1.6 : 0);
+        scores.forestry += 6.2 * levelScale * weight + (connected ? 1.6 : 0);
         forestKeys.push(key);
       }
       if (HOUSING_BUILDINGS.has(assetName)) {
-        const lv = getBuildingLevel(tile);
         const stats = getEffectiveBuildingStats(assetName, lv);
         scores.urban += (Math.min(18, stats.housingCapacity) * 0.28 + 1.2 + (lv - 1) * 0.65) * weight;
         if ((assetName === 'building-village' || assetName === 'unit-mansion') && lv >= 2) {
@@ -398,18 +402,19 @@ export function evaluateRegionalWorld(params: {
         housingKeys.push(key);
       }
       if (COMMERCE_BUILDINGS.has(assetName)) {
-        scores.commercial += 6.2 * weight + (hasRoad ? 2.6 : 0);
+        scores.commercial +=
+          6.2 * levelScale * weight + (hasRoad ? 2.4 + Math.max(0, tileRoadLevel - 1) * 0.55 : 0);
         if (hasWaterNeighbor) scores.port += 2.2 * weight;
         commerceKeys.push(key);
       }
       if (PORT_BUILDINGS.has(assetName)) {
         const basePortPts = assetName === 'building-port' ? 8.5 : assetName === 'building-dock' ? 5.8 : 2.8;
-        scores.port += basePortPts * weight + (connected ? 2.0 : 0);
-        scores.commercial += (assetName === 'building-port' ? 2.2 : 1.0) * weight;
+        scores.port += basePortPts * levelScale * weight + (connected ? 2.0 : 0);
+        scores.commercial += (assetName === 'building-port' ? 2.2 : 1.0) * levelScale * weight;
         portKeys.push(key);
       }
       if (ACADEMIC_BUILDINGS.has(assetName)) {
-        scores.academic += 8.2 * weight + (connected ? 2.2 : 0);
+        scores.academic += 8.2 * levelScale * weight + (connected ? 2.2 : 0);
         academicKeys.push(key);
       }
 
@@ -420,10 +425,14 @@ export function evaluateRegionalWorld(params: {
     }
 
     if (roadTilesNear >= 2) {
-      scores.commercial += Math.min(6.5, roadTilesNear * 1.45);
-      scores.urban += Math.min(4, roadTilesNear * 0.9);
+      const avgLocalRoadLv =
+        assignedTiles.reduce((sum, t) => sum + (roads[hexKey(t.q, t.r)]?.level ?? 0), 0) /
+        Math.max(1, roadTilesNear);
+      const roadTierBoost = 1 + Math.max(0, avgLocalRoadLv - 1) * 0.14;
+      scores.commercial += Math.min(8.5, roadTilesNear * 1.45 * roadTierBoost);
+      scores.urban += Math.min(4.8, roadTilesNear * 0.9 * roadTierBoost);
       if (waterTilesNear >= 1) {
-        scores.port += Math.min(3.5, roadTilesNear * 0.8);
+        scores.port += Math.min(4.5, roadTilesNear * 0.8 * roadTierBoost);
       }
     }
 

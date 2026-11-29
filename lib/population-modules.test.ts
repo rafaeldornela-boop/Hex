@@ -677,7 +677,8 @@ test('seasonal weather resilience, regional specialization boost, and legacy met
     regMod.cityProfilesById['cap']?.specializations.find((s) => s.id === 'agricultural')?.score ??
     0;
   assert.ok(agroBaseScore > 0);
-  assert.equal(agroModScore - agroBaseScore, 3);
+  // +3 from farm_seed_vault module + +2 from Lv 2 Farm structural scaling in regional-engine
+  assert.equal(agroModScore - agroBaseScore, 5);
 
   // 3. Save migration preserves legacy meta.modules and strips invalid/duplicate entries
   const legacySaved = JSON.parse(serializeKingdomState(farmBaseCheckState(farmPlainWinter)));
