@@ -1295,6 +1295,11 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
     });
 
     controllerRef.current = controller;
+    const initPrefs = gameAudio.getPreferences();
+    controller.setAccessibilityOptions({
+      reduceAnimations: initPrefs.reduceAnimations,
+      reduceEffects: initPrefs.reduceEffects,
+    });
     controller.setHomeCoord(kingdomStateRef.current.playerCapital ?? { q: 0, r: 0 }, true);
     controller.setGameState(gameStateRef.current);
     controller.setToolMode(toolModeRef.current);
@@ -1819,6 +1824,7 @@ export default function HexWorldGame({ initialAutostart = false }: HexWorldGameP
   return (
     <div
       data-reduce-animations={audioPrefs.reduceAnimations ? 'true' : 'false'}
+      data-reduce-effects={audioPrefs.reduceEffects ? 'true' : 'false'}
       data-text-size={audioPrefs.textSize}
       className="fixed inset-0 h-[100dvh] w-screen overflow-hidden bg-[#9bd2ee] hex-game-viewport"
     >

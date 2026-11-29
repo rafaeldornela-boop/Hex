@@ -65,6 +65,17 @@ import {
   isValidBuildingModuleId,
 } from '@/lib/building-modules-engine';
 import { HEX_ASSETS } from '@/lib/repo-data';
+import {
+  computeEnvDeltaSec,
+  computeRiverFlowAndCoastMetadata,
+  computeShouldAnimateAtRest,
+  computeWindState,
+  resolveEnvAnimationFlags,
+  resolveEnvironmentalQualityBudget,
+  selectPrioritizedAnchors,
+  type EnvQualityBudget,
+  type WaterTileMetadata,
+} from '@/lib/env-animation-engine';
 
 export type GameModeState = 'title' | 'playing' | 'paused';
 export type BuilderToolMode = 'expand' | 'build' | 'road' | 'demolish' | 'command';
@@ -133,6 +144,7 @@ const _posVec = new THREE.Vector3();
 const _scaleVec = new THREE.Vector3(HEX_WORLD_SCALE, HEX_WORLD_SCALE, HEX_WORLD_SCALE);
 const _colorTmp = new THREE.Color();
 const _targetColorTmp = new THREE.Color();
+const _windVecTmp = new THREE.Vector3();
 
 const NIGHT_LANTERN_BUILDING_ASSETS = new Set([
   'building-castle',
@@ -474,32 +486,254 @@ function createTintedMaterialVariant(
 
 const TERRAIN_WIND_UNIFORMS = {
   uWindTime: { value: 0 },
-  uWindAmp: { value: 1.0 },
+  uWaterTime: { value: 0 },
+  uWindDir: { value: new THREE.Vector2(0.86, 0.5) },
+  uWindAmp: { value: 0.9 },
+  uWindGust: { value: 1.0 },
+  uWaterDetail: { value: 2.0 },
+  uWeatherStorm: { value: 0.0 },
 };
 
-function createSeasonalTerrainMaterialVariant(
+interface TerrainMaterialVariantOptions {
+  enableCanopyWind?: boolean;
+  enableWaterShader?: boolean;
+  isIslandTile?: boolean;
+  isRocksTile?: boolean;
+}
+
+const GLSL_ROTATED_WIND_SNIPPET = `
+          vec2 localWind = uWindDir;
+          #ifdef USE_INSTANCING
+            vec2 axisX = vec2(instanceMatrix[0].x, instanceMatrix[0].z);
+            vec2 axisZ = vec2(instanceMatrix[2].x, instanceMatrix[2].z);
+            float lenX = length(axisX);
+            float lenZ = length(axisZ);
+            if (lenX > 0.0001 && lenZ > 0.0001) {
+              localWind = vec2(dot(uWindDir, axisX / lenX), dot(uWindDir, axisZ / lenZ));
+            }
+          #endif`;
+
+function applyBackdropWaterShader(mat: THREE.MeshStandardMaterial) {
+  mat.customProgramCacheKey = () => 'hex-backdrop-water-v3';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaterTime = TERRAIN_WIND_UNIFORMS.uWaterTime;
+    shader.uniforms.uWindDir = TERRAIN_WIND_UNIFORMS.uWindDir;
+    shader.uniforms.uWeatherStorm = TERRAIN_WIND_UNIFORMS.uWeatherStorm;
+    shader.uniforms.uWaterDetail = TERRAIN_WIND_UNIFORMS.uWaterDetail;
+
+    shader.vertexShader =
+      `varying vec3 vBackdropWorld;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec4 bdWPos = modelMatrix * vec4(transformed, 1.0);
+        vBackdropWorld = bdWPos.xyz;\n`
+      );
+
+    shader.fragmentShader =
+      `uniform float uWaterTime;\nuniform vec2 uWindDir;\nuniform float uWeatherStorm;\nuniform float uWaterDetail;\nvarying vec3 vBackdropWorld;\n` +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 wp = vBackdropWorld.xz;
+          vec2 wDir = normalize(uWindDir + vec2(0.0001, 0.0));
+          vec2 wPerp = vec2(-wDir.y, wDir.x);
+          float uCoord = dot(wp, wDir);
+          float vCoord = dot(wp, wPerp);
+          float t = uWaterTime;
+          float w1 = sin(uCoord * 0.72 - t * 1.15 + sin(vCoord * 0.45 + t * 0.55) * 0.9);
+          float w2 = cos(vCoord * 1.1 - uCoord * 0.35 - t * 1.45);
+          float wave = w1 * 0.58 + w2 * 0.42;
+          if (uWaterDetail > 1.5) {
+            float w3 = sin(wp.x * 2.4 - wp.y * 1.9 + t * 2.1);
+            wave = wave * 0.8 + w3 * 0.2;
+          }
+          diffuseColor.rgb *= 1.0 + wave * (0.065 + uWeatherStorm * 0.05);
+          float crest = smoothstep(0.56 - uWeatherStorm * 0.14, 0.96, wave);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.95, 1.0), crest * (0.18 + uWeatherStorm * 0.14));
+        }`
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+function applyInstancedFoliageWindShader(
+  mat: THREE.MeshStandardMaterial,
+  opts: {
+    cacheKey: string;
+    baseLocalY: number;
+    heightSpan: number;
+    swayScale: number;
+    flutterScale: number;
+    useFullSway?: boolean;
+  }
+) {
+  mat.customProgramCacheKey = () => opts.cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = TERRAIN_WIND_UNIFORMS.uWindTime;
+    shader.uniforms.uWindDir = TERRAIN_WIND_UNIFORMS.uWindDir;
+    shader.uniforms.uWindAmp = TERRAIN_WIND_UNIFORMS.uWindAmp;
+    shader.uniforms.uWindGust = TERRAIN_WIND_UNIFORMS.uWindGust;
+
+    shader.vertexShader =
+      `uniform float uWindTime;\nuniform vec2 uWindDir;\nuniform float uWindAmp;\nuniform float uWindGust;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        if (uWindAmp > 0.001) {
+          float swayMask = ${
+            opts.useFullSway
+              ? '1.0'
+              : `clamp((position.y - (${opts.baseLocalY.toFixed(4)})) / ${Math.max(0.01, opts.heightSpan).toFixed(4)}, 0.0, 1.0)`
+          };
+          ${GLSL_ROTATED_WIND_SNIPPET}
+          float phase = position.x * 2.2 + position.z * 1.9;
+          #ifdef USE_INSTANCING
+            phase += instanceMatrix[3][0] * 0.42 + instanceMatrix[3][2] * 0.37;
+          #endif
+          float wave = 0.65 * sin(uWindTime * 1.85 + phase) + 0.35 * sin(uWindTime * 3.4 + phase * 1.6);
+          float lean = (0.45 * uWindGust + wave * 0.55) * ${opts.swayScale.toFixed(4)} * swayMask * uWindAmp;
+          float crossWave = cos(uWindTime * 2.1 + phase * 1.3) * ${opts.flutterScale.toFixed(4)} * swayMask * uWindAmp;
+          vec2 localPerp = vec2(-localWind.y, localWind.x);
+          transformed.x += localWind.x * lean + localPerp.x * crossWave;
+          transformed.z += localWind.y * lean + localPerp.y * crossWave;
+        }\n`
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+function createBuildingWaterMaterialVariant(
   mat: THREE.Material | THREE.Material[],
-  enableCanopyWind = true
+  isWatermill = false
 ): THREE.Material | THREE.Material[] {
   const cloneOne = (m: THREE.Material): THREE.Material => {
     const cloned = m.clone();
     cloned.customProgramCacheKey = () =>
-      enableCanopyWind ? 'hex-seasonal-terrain-v2-wind' : 'hex-seasonal-terrain-v2-static';
+      isWatermill ? 'hex-bldg-watermill-v3' : 'hex-bldg-harbor-v3';
+    cloned.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = TERRAIN_WIND_UNIFORMS.uWaterTime;
+      shader.uniforms.uWindDir = TERRAIN_WIND_UNIFORMS.uWindDir;
+      shader.uniforms.uWeatherStorm = TERRAIN_WIND_UNIFORMS.uWeatherStorm;
+
+      shader.vertexShader =
+        `varying vec2 vBldgWaterUv;\nvarying vec3 vBldgLocalPos;\nvarying float vBldgNormY;\nvarying vec3 vBldgWorldPos;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vBldgLocalPos = position;
+          vBldgNormY = normal.y;
+          #ifdef USE_UV
+            vBldgWaterUv = uv;
+          #else
+            vBldgWaterUv = vec2(0.0);
+          #endif
+          vBldgWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n`
+        );
+
+      shader.fragmentShader =
+        `uniform float uWaterTime;\nuniform vec2 uWindDir;\nuniform float uWeatherStorm;\nvarying vec2 vBldgWaterUv;\nvarying vec3 vBldgLocalPos;\nvarying float vBldgNormY;\nvarying vec3 vBldgWorldPos;\n` +
+        shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          if (vBldgWaterUv.x > 0.11 && vBldgWaterUv.x < 0.20 && vBldgNormY > 0.65 && vBldgLocalPos.y > 0.08) {
+            vec2 wp = vBldgWorldPos.xz;
+            float t = uWaterTime;
+            ${
+              isWatermill
+                ? `float s1 = sin(vBldgLocalPos.x * 9.0 - t * 3.8 + sin(vBldgLocalPos.z * 11.0) * 0.8);
+                   float s2 = cos(vBldgLocalPos.x * 15.0 - t * 5.2 + vBldgLocalPos.z * 8.0);
+                   float rw = s1 * 0.55 + s2 * 0.45;
+                   diffuseColor.rgb *= 1.0 + rw * 0.09;
+                   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.96, 1.0), smoothstep(0.55, 0.95, rw) * 0.28);`
+                : `float w1 = sin(wp.x * 2.2 + wp.y * 1.4 - t * 1.6);
+                   float w2 = cos(wp.y * 2.6 - wp.x * 1.2 - t * 1.9);
+                   float ww = w1 * 0.55 + w2 * 0.45;
+                   diffuseColor.rgb *= 1.0 + ww * (0.07 + uWeatherStorm * 0.05);
+                   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82, 0.95, 1.0), smoothstep(0.52, 0.94, ww) * 0.22);`
+            }
+          }`
+        );
+    };
+    cloned.needsUpdate = true;
+    return cloned;
+  };
+  return Array.isArray(mat) ? mat.map(cloneOne) : cloneOne(mat);
+}
+
+function createSeasonalTerrainMaterialVariant(
+  mat: THREE.Material | THREE.Material[],
+  options: TerrainMaterialVariantOptions | boolean = true
+): THREE.Material | THREE.Material[] {
+  const opts: TerrainMaterialVariantOptions =
+    typeof options === 'boolean' ? { enableCanopyWind: options } : options;
+  const enableCanopyWind = Boolean(opts.enableCanopyWind);
+  const enableWaterShader = Boolean(opts.enableWaterShader);
+  const isIslandTile = Boolean(opts.isIslandTile);
+  const isRocksTile = Boolean(opts.isRocksTile);
+
+  const cloneOne = (m: THREE.Material): THREE.Material => {
+    const cloned = m.clone();
+    cloned.customProgramCacheKey = () =>
+      `hex-seasonal-terrain-v3-${enableCanopyWind ? 'c' : 's'}-${
+        enableWaterShader ? (isIslandTile ? 'wi' : isRocksTile ? 'wr' : 'wt') : 'nw'
+      }`;
     cloned.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = TERRAIN_WIND_UNIFORMS.uWindTime;
+      shader.uniforms.uWaterTime = TERRAIN_WIND_UNIFORMS.uWaterTime;
+      shader.uniforms.uWindDir = TERRAIN_WIND_UNIFORMS.uWindDir;
       shader.uniforms.uWindAmp = TERRAIN_WIND_UNIFORMS.uWindAmp;
+      shader.uniforms.uWindGust = TERRAIN_WIND_UNIFORMS.uWindGust;
+      shader.uniforms.uWaterDetail = TERRAIN_WIND_UNIFORMS.uWaterDetail;
+      shader.uniforms.uWeatherStorm = TERRAIN_WIND_UNIFORMS.uWeatherStorm;
+
       const windSnippet = enableCanopyWind
-        ? `          if (position.y > 0.24 && uWindAmp > 0.001) {
-            float swayMask = clamp((position.y - 0.24) * 2.2, 0.0, 1.0);
+        ? `          #ifdef USE_UV
+            bool isFoliageVertex = (abs(uv.x - 0.344) < 0.055 && position.y > 0.23);
+          #else
+            bool isFoliageVertex = (position.y > 0.24);
+          #endif
+          if (isFoliageVertex && uWindAmp > 0.001) {
+            float swayMask = clamp((position.y - 0.23) * 2.15, 0.0, 1.0);
+            ${GLSL_ROTATED_WIND_SNIPPET}
             float phase = position.x * 3.1 + position.z * 2.7;
             #ifdef USE_INSTANCING
-              phase += instanceMatrix[3][0] * 0.45 + instanceMatrix[3][2] * 0.45;
+              phase += instanceMatrix[3][0] * 0.45 + instanceMatrix[3][2] * 0.41;
             #endif
-            float gust = sin(uWindTime * 1.65 + phase) + 0.45 * sin(uWindTime * 3.1 + phase * 1.7);
-            transformed.x += gust * 0.015 * swayMask * uWindAmp;
-            transformed.z += cos(uWindTime * 1.35 + phase) * 0.01 * swayMask * uWindAmp;
+            float gustWave = 0.65 * sin(uWindTime * 1.65 + phase) + 0.35 * sin(uWindTime * 3.15 + phase * 1.7);
+            float lean = (0.38 * uWindGust + gustWave * 0.62) * 0.016 * swayMask * uWindAmp;
+            float crossFlutter = cos(uWindTime * 1.45 + phase * 1.2) * 0.008 * swayMask * uWindAmp;
+            vec2 localPerp = vec2(-localWind.y, localWind.x);
+            transformed.x += localWind.x * lean + localPerp.x * crossFlutter;
+            transformed.z += localWind.y * lean + localPerp.y * crossFlutter;
           }\n`
         : '';
+
+      const waterVertDecl = enableWaterShader
+        ? `attribute vec4 aWaterData;\nvarying vec4 vWaterData;\nvarying vec2 vWaterUv;\nvarying float vLocalNormalY;\nvarying vec3 vWaterWorldPos;\n`
+        : '';
+      const waterVertBody = enableWaterShader
+        ? `          vWaterData = aWaterData;
+          vLocalNormalY = normal.y;
+          #ifdef USE_UV
+            vWaterUv = uv;
+          #else
+            vWaterUv = vec2(0.0);
+          #endif
+          vec4 wpWater = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            wpWater = instanceMatrix * wpWater;
+          #endif
+          wpWater = modelMatrix * wpWater;
+          vWaterWorldPos = wpWater.xyz;
+          if (aWaterData.z < 0.5 && aWaterData.w < 0.5 && vWaterUv.x > 0.11 && vWaterUv.x < 0.20 && normal.y > 0.65 && position.y > 0.08 && uWindAmp > 0.001) {
+            float openWave = sin(wpWater.x * 0.72 + wpWater.z * 0.45 + uWaterTime * 1.45) * 0.0045
+                           + cos(wpWater.z * 0.88 - wpWater.x * 0.35 + uWaterTime * 1.1) * 0.0035;
+            transformed.y += openWave * (0.7 + uWeatherStorm * 0.8);
+          }\n`
+        : '';
+
       const canopyTintSnippet = enableCanopyWind
         ? `            bool isCanopy = (py > 0.24 && py < 0.72);
             if (isCanopy && sShift > 0.95) {
@@ -523,17 +757,87 @@ function createSeasonalTerrainMaterialVariant(
               }
             }`
         : '';
+
+      const waterFragDecl = enableWaterShader
+        ? `uniform float uWaterTime;\nuniform vec2 uWindDir;\nuniform float uWaterDetail;\nuniform float uWeatherStorm;\nvarying vec4 vWaterData;\nvarying vec2 vWaterUv;\nvarying float vLocalNormalY;\nvarying vec3 vWaterWorldPos;\n`
+        : '';
+      const shoreExtraSnippet = isIslandTile
+        ? `minShoreDist = min(minShoreDist, max(0.0, length(vLocalSeasonPos.xz) - 0.34));`
+        : isRocksTile
+          ? `minShoreDist = min(minShoreDist, max(0.0, length(vLocalSeasonPos.xz - vec2(0.04, 0.39)) - 0.095));`
+          : '';
+      const waterFragSnippet = enableWaterShader
+        ? `            if (vWaterUv.x > 0.11 && vWaterUv.x < 0.20 && vLocalNormalY > 0.65 && py > 0.08) {
+              float iceFreeze = clamp((sWetIce - 0.35) * 1.6, 0.0, 1.0);
+              float animFactor = mix(1.0, 0.15, iceFreeze);
+              vec2 wp = vWaterWorldPos.xz;
+              float wt = uWaterTime;
+              if (vWaterData.z > 0.5) {
+                vec2 flowDir = normalize(vWaterData.xy + vec2(0.0001, 0.0));
+                vec2 perpDir = vec2(-flowDir.y, flowDir.x);
+                float along = dot(wp, flowDir);
+                float across = dot(wp, perpDir);
+                float streamSpeed = 1.65 + uWeatherStorm * 0.55;
+                float streak1 = sin(along * 3.8 - wt * streamSpeed * 2.2 + sin(across * 4.4 + along * 1.1) * 0.9);
+                float streak2 = cos(along * 6.5 - wt * streamSpeed * 3.1 + across * 7.4);
+                float currentWave = (streak1 * 0.56 + streak2 * 0.44) * animFactor;
+                diffuseColor.rgb *= 1.0 + currentWave * 0.09;
+                float glint = smoothstep(0.64, 0.95, currentWave);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.97, 1.0), glint * 0.28 * animFactor);
+                float edgeFoam = smoothstep(0.55, 0.92, sin(along * 8.2 - wt * 3.5 + across * 11.5)) * 0.14 * animFactor;
+                float bankBand = smoothstep(0.16, 0.42, length(vLocalSeasonPos.xz));
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.98, 1.0), edgeFoam * (0.4 + 0.6 * bankBand));
+              } else {
+                vec2 wDir = normalize(uWindDir + vec2(0.0001, 0.0));
+                vec2 wPerp = vec2(-wDir.y, wDir.x);
+                float uCoord = dot(wp, wDir);
+                float vCoord = dot(wp, wPerp);
+                float w1 = sin(uCoord * 1.45 - wt * 1.55 + sin(vCoord * 0.95 + wt * 0.7) * 0.8);
+                float w2 = cos(vCoord * 2.15 + uCoord * 0.85 - wt * 1.95);
+                float waveCombo = w1 * 0.6 + w2 * 0.4;
+                if (uWaterDetail > 1.5) {
+                  float w3 = sin(wp.x * 3.9 - wp.y * 3.2 + wt * 2.6);
+                  waveCombo = waveCombo * 0.78 + w3 * 0.22;
+                }
+                float choppy = (0.075 + uWeatherStorm * 0.055) * animFactor;
+                diffuseColor.rgb *= 1.0 + waveCombo * choppy;
+                float crest = smoothstep(0.52 - uWeatherStorm * 0.14, 0.95, waveCombo);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.96, 1.0), crest * (0.24 + uWeatherStorm * 0.14) * animFactor);
+
+                float minShoreDist = 1.0;
+                float mask = vWaterData.w;
+                if (mask > 0.5) {
+                  vec2 pLocal = vLocalSeasonPos.xz;
+                  if (mod(floor(mask), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(1.0, 0.0)));
+                  if (mod(floor(mask / 2.0), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(0.5, 0.8660254)));
+                  if (mod(floor(mask / 4.0), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(-0.5, 0.8660254)));
+                  if (mod(floor(mask / 8.0), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(-1.0, 0.0)));
+                  if (mod(floor(mask / 16.0), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(-0.5, -0.8660254)));
+                  if (mod(floor(mask / 32.0), 2.0) > 0.5) minShoreDist = min(minShoreDist, 0.5 - dot(pLocal, vec2(0.5, -0.8660254)));
+                }
+                ${shoreExtraSnippet}
+                if (minShoreDist < 0.14) {
+                  float shallowT = smoothstep(0.14, 0.0, minShoreDist);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.78, 0.88), shallowT * 0.24);
+                  float lap = sin(minShoreDist * 46.0 + wt * 2.4 + sin(wp.x * 2.4 + wp.y * 2.4) * 1.4);
+                  float foam = smoothstep(0.085, 0.012, minShoreDist) * (0.45 + 0.55 * smoothstep(-0.1, 0.72, lap));
+                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.98, 1.0), foam * 0.42 * animFactor);
+                }
+              }
+            }`
+        : '';
+
       shader.vertexShader =
-        `attribute vec4 aSeasonData;\nuniform float uWindTime;\nuniform float uWindAmp;\nvarying vec3 vLocalSeasonPos;\nvarying vec4 vSeasonData;\n` +
+        `attribute vec4 aSeasonData;\n${waterVertDecl}uniform float uWindTime;\nuniform float uWaterTime;\nuniform vec2 uWindDir;\nuniform float uWindAmp;\nuniform float uWindGust;\nuniform float uWeatherStorm;\nvarying vec3 vLocalSeasonPos;\nvarying vec4 vSeasonData;\n` +
         shader.vertexShader.replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
           vLocalSeasonPos = position;
           vSeasonData = aSeasonData;
-${windSnippet}`
+${waterVertBody}${windSnippet}`
         );
       shader.fragmentShader =
-        `varying vec3 vLocalSeasonPos;\nvarying vec4 vSeasonData;\n` +
+        `varying vec3 vLocalSeasonPos;\nvarying vec4 vSeasonData;\n${waterFragDecl}` +
         shader.fragmentShader.replace(
           '#include <color_fragment>',
           `#include <color_fragment>
@@ -544,6 +848,7 @@ ${windSnippet}`
             float sDecid = vSeasonData.w;
             float py = vLocalSeasonPos.y;
 ${canopyTintSnippet}
+${waterFragSnippet}
             if (py <= 0.22 && sWetIce > 0.1) {
               diffuseColor.rgb *= mix(1.0, 0.85, clamp(sWetIce, 0.0, 0.8));
             }
@@ -758,7 +1063,8 @@ export class HexSceneController {
   private reduceAnimations = false;
   private reduceEffects = false;
 
-  // Living world ambient layers (ultra-lightweight InstancedMeshes)
+  // Living world ambient layers (ultra-lightweight InstancedMeshes, quality-budgeted)
+  private envBudget: EnvQualityBudget = resolveEnvironmentalQualityBudget('desktop-high');
   private ambientMoteCount = 0;
   private ambientMotesMesh!: THREE.InstancedMesh;
   private ambientMotesMat!: THREE.MeshBasicMaterial;
@@ -771,14 +1077,35 @@ export class HexSceneController {
     scale: number;
   }> = [];
 
+  private rainStreakCount = 0;
+  private rainMesh!: THREE.InstancedMesh;
+  private rainMat!: THREE.MeshBasicMaterial;
+  private rainDrops: Array<{ ox: number; oz: number; phase: number; speedMult: number; len: number }> = [];
+
+  private waterRippleCount = 0;
+  private rainRipplesMesh!: THREE.InstancedMesh;
+  private rainRipplesMat!: THREE.MeshBasicMaterial;
+  private allWaterRippleAnchors: Array<{ x: number; y: number; z: number; phase: number }> = [];
+  private activeWaterRippleAnchors: Array<{ x: number; y: number; z: number; phase: number }> = [];
+  private waterTileMetadata = new Map<string, WaterTileMetadata>();
+
   private smokeMesh!: THREE.InstancedMesh;
+  private smokeCapacity = 0;
+  private allSmokeAnchors: Array<{ x: number; y: number; z: number; phase: number; isForge: boolean }> = [];
   private smokeAnchors: Array<{ x: number; y: number; z: number; phase: number; isForge: boolean }> = [];
 
   private forgeLightsMesh!: THREE.InstancedMesh;
+  private forgeCapacity = 0;
+  private allForgeAnchors: Array<{ x: number; y: number; z: number; phase: number; nightOnly: boolean }> = [];
   private forgeAnchors: Array<{ x: number; y: number; z: number; phase: number; nightOnly: boolean }> = [];
 
   private bannersMesh!: THREE.InstancedMesh;
+  private bannerCapacity = 0;
+  private allBannerAnchors: Array<{ x: number; y: number; z: number; phase: number; colorHex: number }> = [];
   private bannerAnchors: Array<{ x: number; y: number; z: number; phase: number; colorHex: number }> = [];
+  private cityPennants: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; phase: number }> = [];
+  private lastAnchorRefreshCamX = Number.NaN;
+  private lastAnchorRefreshCamZ = Number.NaN;
 
   // Smooth unit movement interpolation (replaces teleporting between hexes)
   private unitLastWorldPos = new Map<string, { x: number; z: number }>();
@@ -802,13 +1129,16 @@ export class HexSceneController {
   private pendingSoftwareRender = true;
   private resizeObserver: ResizeObserver;
   private elapsedSec = 0;
+  private waterElapsedSec = 0;
 
   constructor(container: HTMLElement, callbacks: HexSceneCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.quality = detectDeviceQualityProfile(this.isSoftwareGl);
+    this.envBudget = resolveEnvironmentalQualityBudget(this.quality.tier);
     this.particlePoolSize = this.quality.particlePoolSize;
+    TERRAIN_WIND_UNIFORMS.uWaterDetail.value = this.envBudget.waterShaderDetail;
 
     // Renderer (progressive quality per device tier, full crisp quality on desktop)
     this.renderer = new THREE.WebGLRenderer({
@@ -993,9 +1323,10 @@ export class HexSceneController {
     this.waterMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.waterTexture,
-      roughness: 0.42,
-      metalness: 0.06,
+      roughness: 0.4,
+      metalness: 0.08,
     });
+    applyBackdropWaterShader(this.waterMat);
     this.waterMesh = new THREE.Mesh(waterGeo, this.waterMat);
     this.waterMesh.position.y = -0.025 * HEX_WORLD_SCALE;
     this.waterMesh.receiveShadow = this.quality.shadowsEnabled;
@@ -1236,6 +1567,13 @@ export class HexSceneController {
       metalness: 0.0,
       flatShading: true,
     });
+    applyInstancedFoliageWindShader(flowerMat, {
+      cacheKey: 'hex-flower-wind-v1',
+      baseLocalY: -0.022 * HEX_WORLD_SCALE,
+      heightSpan: 0.048 * HEX_WORLD_SCALE,
+      swayScale: 0.028 * HEX_WORLD_SCALE,
+      flutterScale: 0.015 * HEX_WORLD_SCALE,
+    });
     this.springFlowersMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, 1);
     this.springFlowersMesh.count = 0;
     this.springFlowersMesh.frustumCulled = false;
@@ -1252,6 +1590,13 @@ export class HexSceneController {
       metalness: 0.02,
       flatShading: true,
     });
+    applyInstancedFoliageWindShader(cropStalkMat, {
+      cacheKey: 'hex-crop-stalk-wind-v1',
+      baseLocalY: -0.0475 * HEX_WORLD_SCALE,
+      heightSpan: 0.095 * HEX_WORLD_SCALE,
+      swayScale: 0.036 * HEX_WORLD_SCALE,
+      flutterScale: 0.016 * HEX_WORLD_SCALE,
+    });
     this.farmCropStalksMesh = new THREE.InstancedMesh(cropStalkGeo, cropStalkMat, 1);
     this.farmCropStalksMesh.count = 0;
     this.farmCropStalksMesh.frustumCulled = false;
@@ -1267,6 +1612,14 @@ export class HexSceneController {
       roughness: 0.72,
       metalness: 0.04,
       flatShading: true,
+    });
+    applyInstancedFoliageWindShader(cropHeadMat, {
+      cacheKey: 'hex-crop-head-wind-v1',
+      baseLocalY: -0.023 * HEX_WORLD_SCALE,
+      heightSpan: 0.046 * HEX_WORLD_SCALE,
+      swayScale: 0.036 * HEX_WORLD_SCALE,
+      flutterScale: 0.016 * HEX_WORLD_SCALE,
+      useFullSway: true,
     });
     this.farmCropHeadsMesh = new THREE.InstancedMesh(cropHeadGeo, cropHeadMat, 1);
     this.farmCropHeadsMesh.count = 0;
@@ -1425,18 +1778,13 @@ export class HexSceneController {
     this.particlesMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particlesMesh);
 
-    // Living world Layer 1: Ambient seasonal wind / rain / snow / firefly motes
-    this.ambientMoteCount =
-      this.quality.tier === 'desktop-high'
-        ? 24
-        : this.quality.tier === 'mobile-balanced'
-          ? 12
-          : 6;
-    const moteGeo = new THREE.OctahedronGeometry(0.055 * HEX_WORLD_SCALE, 0);
+    // Living world Layer 1: Ambient seasonal snow / leaves / fireflies / petals around camera focus
+    this.ambientMoteCount = this.envBudget.maxMotes;
+    const moteGeo = new THREE.OctahedronGeometry(0.052 * HEX_WORLD_SCALE, 0);
     this.ambientMotesMat = new THREE.MeshBasicMaterial({
       color: 0xfef3c7,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.58,
       depthWrite: false,
     });
     this.ambientMotesMesh = new THREE.InstancedMesh(
@@ -1447,9 +1795,9 @@ export class HexSceneController {
     this.ambientMotesMesh.frustumCulled = false;
     for (let i = 0; i < this.ambientMoteCount; i++) {
       this.ambientMotes.push({
-        ox: (Math.sin(i * 12.7 + 1.3) * 0.5) * 20,
-        oy: 0.7 + ((i * 0.43) % 2.4),
-        oz: (Math.cos(i * 9.1 + 0.7) * 0.5) * 20,
+        ox: (Math.sin(i * 12.7 + 1.3) * 0.5) * 22,
+        oy: 0.6 + ((i * 0.43) % 2.4),
+        oz: (Math.cos(i * 9.1 + 0.7) * 0.5) * 22,
         speed: 0.35 + ((i * 0.17) % 0.45),
         phase: i * 1.37,
         scale: 0.65 + ((i * 0.23) % 0.6),
@@ -1462,28 +1810,94 @@ export class HexSceneController {
     this.ambientMotesMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.ambientMotesMesh);
 
-    // Living world Layer 2: Chimney smoke wisps (32 pooled instances)
-    const smokeGeo = new THREE.IcosahedronGeometry(0.068 * HEX_WORLD_SCALE, 0);
+    // Living world Layer 1b: Dedicated directional wind-tilted rain streaks
+    this.rainStreakCount = this.envBudget.maxRainStreaks;
+    const rainGeo = new THREE.BoxGeometry(
+      0.014 * HEX_WORLD_SCALE,
+      0.34 * HEX_WORLD_SCALE,
+      0.014 * HEX_WORLD_SCALE
+    );
+    this.rainMat = new THREE.MeshBasicMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.54,
+      depthWrite: false,
+    });
+    this.rainMesh = new THREE.InstancedMesh(rainGeo, this.rainMat, this.rainStreakCount);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = false;
+    for (let i = 0; i < this.rainStreakCount; i++) {
+      this.rainDrops.push({
+        ox: Math.sin(i * 17.3 + 0.4) * 13.5,
+        oz: Math.cos(i * 13.7 + 1.1) * 13.5,
+        phase: (i * 0.37) % 1,
+        speedMult: 0.85 + ((i * 0.19) % 0.35),
+        len: 0.8 + ((i * 0.29) % 0.45),
+      });
+      _dummy.position.set(0, -10, 0);
+      _dummy.scale.setScalar(0);
+      _dummy.updateMatrix();
+      this.rainMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.rainMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.rainMesh);
+
+    // Living world Layer 1c: Expanding water rain-impact ripples on rivers & seas
+    this.waterRippleCount = this.envBudget.maxWaterRipples;
+    const rippleGeo = new THREE.RingGeometry(
+      0.052 * HEX_WORLD_SCALE,
+      0.072 * HEX_WORLD_SCALE,
+      12
+    );
+    rippleGeo.rotateX(-Math.PI / 2);
+    this.rainRipplesMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.rainRipplesMesh = new THREE.InstancedMesh(
+      rippleGeo,
+      this.rainRipplesMat,
+      this.waterRippleCount
+    );
+    this.rainRipplesMesh.frustumCulled = false;
+    this.rainRipplesMesh.visible = false;
+    for (let i = 0; i < this.waterRippleCount; i++) {
+      _dummy.position.set(0, -10, 0);
+      _dummy.scale.setScalar(0);
+      _dummy.updateMatrix();
+      this.rainRipplesMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.rainRipplesMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.rainRipplesMesh);
+
+    // Living world Layer 2: Chimney smoke wisps (2 staggered puffs per prioritized building)
+    this.smokeCapacity = this.envBudget.maxSmoke * 2;
+    const smokeGeo = new THREE.IcosahedronGeometry(0.064 * HEX_WORLD_SCALE, 0);
     const smokeMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
+      color: 0xffffff,
       roughness: 0.95,
       metalness: 0,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.46,
       depthWrite: false,
     });
-    this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, 32);
+    this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, this.smokeCapacity);
     this.smokeMesh.frustumCulled = false;
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < this.smokeCapacity; i++) {
       _dummy.position.set(0, -10, 0);
       _dummy.scale.setScalar(0);
       _dummy.updateMatrix();
       this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+      this.smokeMesh.setColorAt(i, _colorTmp.setHex(0xe2e8f0));
     }
     this.smokeMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.smokeMesh);
 
-    // Living world Layer 3: Forge embers & dusk/night warm window lanterns (48 pooled instances)
+    // Living world Layer 3: Forge embers & dusk/night warm window lanterns
+    this.forgeCapacity = this.envBudget.maxForgeLights;
     const lightOrbGeo = new THREE.BoxGeometry(
       0.075 * HEX_WORLD_SCALE,
       0.075 * HEX_WORLD_SCALE,
@@ -1495,9 +1909,9 @@ export class HexSceneController {
       opacity: 0.88,
       depthWrite: false,
     });
-    this.forgeLightsMesh = new THREE.InstancedMesh(lightOrbGeo, lightOrbMat, 48);
+    this.forgeLightsMesh = new THREE.InstancedMesh(lightOrbGeo, lightOrbMat, this.forgeCapacity);
     this.forgeLightsMesh.frustumCulled = false;
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < this.forgeCapacity; i++) {
       _dummy.position.set(0, -10, 0);
       _dummy.scale.setScalar(0);
       _dummy.updateMatrix();
@@ -1507,7 +1921,8 @@ export class HexSceneController {
     this.forgeLightsMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.forgeLightsMesh);
 
-    // Living world Layer 4: Gently waving banners / pennants on castles, towers & barracks (32 pooled instances)
+    // Living world Layer 4: Wind-oriented banners / pennants on castles, towers & barracks
+    this.bannerCapacity = this.envBudget.maxBanners;
     const bannerGeo = new THREE.BoxGeometry(
       0.16 * HEX_WORLD_SCALE,
       0.08 * HEX_WORLD_SCALE,
@@ -1519,9 +1934,9 @@ export class HexSceneController {
       roughness: 0.65,
       metalness: 0.05,
     });
-    this.bannersMesh = new THREE.InstancedMesh(bannerGeo, bannerMat, 32);
+    this.bannersMesh = new THREE.InstancedMesh(bannerGeo, bannerMat, this.bannerCapacity);
     this.bannersMesh.frustumCulled = false;
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < this.bannerCapacity; i++) {
       _dummy.position.set(0, -10, 0);
       _dummy.scale.setScalar(0);
       _dummy.updateMatrix();
@@ -2230,11 +2645,18 @@ export class HexSceneController {
               // (which JSON-clones userData) never corrupts THREE.Material instances.
               const matKey = `${assetName}:${meshOrdinal++}`;
               mesh.userData.ownerMatKey = matKey;
+              const isHarborOrWatermill =
+                assetName === 'building-port' ||
+                assetName === 'building-dock' ||
+                assetName === 'building-watermill';
+              const ownedMat = isHarborOrWatermill
+                ? createBuildingWaterMaterialVariant(mat, assetName === 'building-watermill')
+                : mat;
               this.ownerMaterialPairs.set(matKey, {
-                owned: mat,
-                neutral: createTintedMaterialVariant(mat, 0x8fa7be, 0.1),
-                ironClan: createTintedMaterialVariant(mat, 0xf2b5b5, 0.02),
-                azureLeague: createTintedMaterialVariant(mat, 0xb5d0f2, 0.02),
+                owned: ownedMat,
+                neutral: createTintedMaterialVariant(ownedMat, 0x8fa7be, 0.1),
+                ironClan: createTintedMaterialVariant(ownedMat, 0xf2b5b5, 0.02),
+                azureLeague: createTintedMaterialVariant(ownedMat, 0xb5d0f2, 0.02),
                 underConstruction: createTintedMaterialVariant(mat, 0xfcd34d, 0.2, 0.58),
               });
             }
@@ -4133,7 +4555,19 @@ export class HexSceneController {
     const cacheKey = `${assetName}:${subIdx}`;
     let cached = this.seasonalTerrainMats.get(cacheKey);
     if (!cached) {
-      cached = createSeasonalTerrainMaterialVariant(baseMat, assetName === 'grass-forest');
+      const enableCanopyWind =
+        assetName === 'grass-forest' || assetName === 'dirt-lumber';
+      const enableWaterShader =
+        assetName === 'water' ||
+        assetName === 'water-island' ||
+        assetName === 'water-rocks' ||
+        assetName.startsWith('river-');
+      cached = createSeasonalTerrainMaterialVariant(baseMat, {
+        enableCanopyWind,
+        enableWaterShader,
+        isIslandTile: assetName === 'water-island',
+        isRocksTile: assetName === 'water-rocks',
+      });
       this.seasonalTerrainMats.set(cacheKey, cached);
     }
     return cached;
@@ -4793,6 +5227,7 @@ export class HexSceneController {
     }
 
     // Rebuild organic city plazas + banner spires + warm night lanterns scaled by city stage (1..5)
+    this.cityPennants = [];
     while (this.citiesGroup.children.length > 0) {
       const child = this.citiesGroup.children[0];
       this.citiesGroup.remove(child);
@@ -4888,6 +5323,12 @@ export class HexSceneController {
         bannerMat
       );
       pennant.position.set(bx, TILE_SURFACE_Y + poleHeight + 0.04 * HEX_WORLD_SCALE, bz);
+      this.cityPennants.push({
+        mesh: pennant,
+        baseX: bx,
+        baseZ: bz,
+        phase: (city.center.q * 1.41 + city.center.r * 2.27) % 6.28,
+      });
       group.add(pole, pennant);
 
       // Warm city plaza night lanterns (shared geometry + shared nightLanternGlowMat)
@@ -5120,17 +5561,50 @@ export class HexSceneController {
       child.dispose();
     }
     this.terrainInstanceEntries = [];
+    this.waterTileMetadata = computeRiverFlowAndCoastMetadata(
+      this.currentWorldState,
+      HEX_ASSETS
+    );
+    this.allWaterRippleAnchors = [];
+    for (const [key, meta] of this.waterTileMetadata.entries()) {
+      const tile = this.currentWorldState.hexes[key];
+      if (!tile) continue;
+      const pos = axialToWorld(tile.q, tile.r);
+      const rippleY = meta.isRiver
+        ? 0.165 * HEX_WORLD_SCALE
+        : 0.103 * HEX_WORLD_SCALE;
+      this.allWaterRippleAnchors.push({
+        x: pos.x,
+        y: rippleY,
+        z: pos.z,
+        phase: Math.abs(Math.sin(tile.q * 3.17 + tile.r * 5.41)),
+      });
+    }
+    this.lastAnchorRefreshCamX = Number.NaN;
+    this.lastAnchorRefreshCamZ = Number.NaN;
 
     for (const [assetName, entries] of terrainBuckets.entries()) {
       if (entries.length === 0) continue;
       const subMeshes = this.terrainSubMeshes.get(assetName);
       if (!subMeshes || subMeshes.length === 0) continue;
+      const isWaterBucket =
+        assetName === 'water' ||
+        assetName === 'water-island' ||
+        assetName === 'water-rocks' ||
+        assetName.startsWith('river-');
 
       subMeshes.forEach((sub, subIdx) => {
         const instGeo = sub.geometry.clone();
         const seasonData = new Float32Array(entries.length * 4);
         const seasonAttr = new THREE.InstancedBufferAttribute(seasonData, 4);
         instGeo.setAttribute('aSeasonData', seasonAttr);
+
+        let waterAttr: THREE.InstancedBufferAttribute | null = null;
+        if (isWaterBucket) {
+          const waterData = new Float32Array(entries.length * 4);
+          waterAttr = new THREE.InstancedBufferAttribute(waterData, 4);
+          instGeo.setAttribute('aWaterData', waterAttr);
+        }
 
         const seasonalMat = this.getSeasonalTerrainMaterial(assetName, subIdx, sub.material);
         const im = new THREE.InstancedMesh(instGeo, seasonalMat, entries.length);
@@ -5155,6 +5629,16 @@ export class HexSceneController {
             profile.wetnessOrIce,
             profile.isDeciduous ? 1.0 : 0.0
           );
+          if (waterAttr) {
+            const wMeta = this.waterTileMetadata.get(hexKey(tile.q, tile.r));
+            waterAttr.setXYZW(
+              i,
+              wMeta ? wMeta.flowX : 1.0,
+              wMeta ? wMeta.flowZ : 0.0,
+              wMeta && wMeta.isRiver ? 1.0 : 0.0,
+              wMeta ? wMeta.coastMask : 0.0
+            );
+          }
         }
 
         im.instanceMatrix.needsUpdate = true;
@@ -5162,6 +5646,9 @@ export class HexSceneController {
           im.instanceColor.needsUpdate = true;
         }
         seasonAttr.needsUpdate = true;
+        if (waterAttr) {
+          waterAttr.needsUpdate = true;
+        }
         im.computeBoundingSphere();
         this.terrainInstancesGroup.add(im);
         this.terrainInstanceEntries.push({ im, assetName, entries });
@@ -5498,13 +5985,68 @@ export class HexSceneController {
     this.wakeRenderLoop();
   }
 
+  private refreshPrioritizedLivingAnchors(force = false) {
+    const focusX = this.gameState === 'title' ? this.getHomeWorldPos().x : this.camTarget.x;
+    const focusZ = this.gameState === 'title' ? this.getHomeWorldPos().z : this.camTarget.z;
+    if (
+      !force &&
+      Number.isFinite(this.lastAnchorRefreshCamX) &&
+      Math.hypot(focusX - this.lastAnchorRefreshCamX, focusZ - this.lastAnchorRefreshCamZ) < 1.2
+    ) {
+      return;
+    }
+    this.lastAnchorRefreshCamX = focusX;
+    this.lastAnchorRefreshCamZ = focusZ;
+
+    // Camera view forward direction projected onto XZ plane
+    const forwardX = -Math.sin(this.camYaw);
+    const forwardZ = -Math.cos(this.camYaw);
+
+    selectPrioritizedAnchors(
+      this.allSmokeAnchors,
+      focusX,
+      focusZ,
+      forwardX,
+      forwardZ,
+      this.envBudget.maxSmoke,
+      this.smokeAnchors
+    );
+    selectPrioritizedAnchors(
+      this.allForgeAnchors,
+      focusX,
+      focusZ,
+      forwardX,
+      forwardZ,
+      this.forgeCapacity,
+      this.forgeAnchors
+    );
+    selectPrioritizedAnchors(
+      this.allBannerAnchors,
+      focusX,
+      focusZ,
+      forwardX,
+      forwardZ,
+      this.bannerCapacity,
+      this.bannerAnchors
+    );
+    selectPrioritizedAnchors(
+      this.allWaterRippleAnchors,
+      focusX,
+      focusZ,
+      forwardX,
+      forwardZ,
+      this.waterRippleCount,
+      this.activeWaterRippleAnchors
+    );
+  }
+
   private rebuildLivingBuildingAnchors(
     worldState: HexWorldState,
     underSet: Set<string>
   ) {
-    this.smokeAnchors = [];
-    this.forgeAnchors = [];
-    this.bannerAnchors = [];
+    this.allSmokeAnchors = [];
+    this.allForgeAnchors = [];
+    this.allBannerAnchors = [];
 
     const smokeAssets = new Set([
       'building-house',
@@ -5541,40 +6083,62 @@ export class HexSceneController {
       const assetName = HEX_ASSETS[tile.structureIndex]?.name ?? '';
       if (!assetName) continue;
       const pos = axialToWorld(tile.q, tile.r);
-      const phase = (tile.q * 1.73 + tile.r * 2.11) % 6.28;
+      const rotRad = THREE.MathUtils.degToRad(tile.orientation);
+      const cosR = Math.cos(rotRad);
+      const sinR = Math.sin(rotRad);
+      const phase = ((tile.q * 1.73 + tile.r * 2.11) % 6.28 + 6.28) % 6.28;
 
-      if (smokeAssets.has(assetName) && this.smokeAnchors.length < 32) {
-        const yOff = assetName === 'building-castle' ? 0.62 : assetName === 'building-smelter' ? 0.48 : 0.38;
-        this.smokeAnchors.push({
-          x: pos.x + 0.08 * HEX_WORLD_SCALE,
+      if (smokeAssets.has(assetName)) {
+        const yOff =
+          assetName === 'building-castle'
+            ? 0.62
+            : assetName === 'building-smelter'
+              ? 0.48
+              : 0.38;
+        const ox = 0.08 * HEX_WORLD_SCALE;
+        const oz = -0.06 * HEX_WORLD_SCALE;
+        this.allSmokeAnchors.push({
+          x: pos.x + ox * cosR + oz * sinR,
           y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
-          z: pos.z - 0.06 * HEX_WORLD_SCALE,
+          z: pos.z - ox * sinR + oz * cosR,
           phase,
           isForge: assetName === 'building-smelter',
         });
       }
 
-      if (forgeAssets.has(assetName) && this.forgeAnchors.length < 48) {
-        this.forgeAnchors.push({
-          x: pos.x - 0.08 * HEX_WORLD_SCALE,
+      if (forgeAssets.has(assetName)) {
+        const ox = -0.08 * HEX_WORLD_SCALE;
+        const oz = 0.1 * HEX_WORLD_SCALE;
+        this.allForgeAnchors.push({
+          x: pos.x + ox * cosR + oz * sinR,
           y: TILE_SURFACE_Y + 0.16 * HEX_WORLD_SCALE,
-          z: pos.z + 0.1 * HEX_WORLD_SCALE,
+          z: pos.z - ox * sinR + oz * cosR,
           phase,
           nightOnly: false,
         });
-      } else if (lanternAssets.has(assetName) && this.forgeAnchors.length < 48) {
-        const yOff = assetName === 'building-castle' || assetName === 'building-wizard-tower' ? 0.34 : 0.18;
-        this.forgeAnchors.push({
-          x: pos.x + 0.06 * HEX_WORLD_SCALE,
+      } else if (lanternAssets.has(assetName)) {
+        const yOff =
+          assetName === 'building-castle' || assetName === 'building-wizard-tower'
+            ? 0.34
+            : 0.18;
+        const ox = 0.06 * HEX_WORLD_SCALE;
+        const oz = 0.14 * HEX_WORLD_SCALE;
+        this.allForgeAnchors.push({
+          x: pos.x + ox * cosR + oz * sinR,
           y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
-          z: pos.z + 0.14 * HEX_WORLD_SCALE,
+          z: pos.z - ox * sinR + oz * cosR,
           phase,
           nightOnly: true,
         });
       }
 
-      if (bannerAssets.has(assetName) && this.bannerAnchors.length < 32) {
-        const yOff = assetName === 'building-castle' ? 0.68 : assetName === 'building-tower' || assetName === 'unit-wall-tower' ? 0.56 : 0.44;
+      if (bannerAssets.has(assetName)) {
+        const yOff =
+          assetName === 'building-castle'
+            ? 0.68
+            : assetName === 'building-tower' || assetName === 'unit-wall-tower'
+              ? 0.56
+              : 0.44;
         const ownerColor =
           tile.owner === 'player'
             ? 0x10b981
@@ -5583,7 +6147,7 @@ export class HexSceneController {
               : tile.owner === 'azure_league'
                 ? 0x2563eb
                 : 0xf59e0b;
-        this.bannerAnchors.push({
+        this.allBannerAnchors.push({
           x: pos.x,
           y: TILE_SURFACE_Y + yOff * HEX_WORLD_SCALE,
           z: pos.z,
@@ -5592,6 +6156,8 @@ export class HexSceneController {
         });
       }
     }
+
+    this.refreshPrioritizedLivingAnchors(true);
   }
 
   private spawnParticleBurst(
@@ -5739,88 +6305,209 @@ export class HexSceneController {
     this.updateSunDirection();
   }
 
-  private updateEffects(dt: number, atmosDt: number = dt) {
-    this.elapsedSec += dt;
+  private updateEffects(dt: number, atmosDt: number = dt, envDt: number = dt) {
     this.updateAtmosphereStep(atmosDt);
 
     const weatherId = this.currentWeather;
     const seasonId = this.currentSeason;
     const nightFactor = this.currentAtmosTarget.cityNightGlow;
     const isNightish = nightFactor >= 0.35;
-    const windSpeedMult =
-      weatherId === 'storm' ? 2.4 : weatherId === 'rain' ? 1.55 : 1.0;
+    const flags = resolveEnvAnimationFlags({
+      reduceAnimations: this.reduceAnimations,
+      reduceEffects: this.reduceEffects,
+    });
 
-    // 1. GPU Foliage wind sway (zero extra draw calls!)
-    TERRAIN_WIND_UNIFORMS.uWindTime.value = this.elapsedSec * windSpeedMult;
-    TERRAIN_WIND_UNIFORMS.uWindAmp.value = this.reduceAnimations
-      ? 0
-      : weatherId === 'storm'
-        ? 1.7
-        : weatherId === 'rain'
-          ? 1.25
-          : 0.9;
-
-    // 2. Visible ocean wave drift & gentle tidal heave
-    if (!this.reduceAnimations) {
-      this.waterTexture.offset.x = (this.elapsedSec * 0.032 * windSpeedMult) % 1;
-      this.waterTexture.offset.y =
-        (this.elapsedSec * 0.02 + Math.sin(this.elapsedSec * 0.65) * 0.015) % 1;
-      this.waterMesh.position.y =
-        -0.025 * HEX_WORLD_SCALE + Math.sin(this.elapsedSec * 1.15) * 0.018;
+    const wind = computeWindState(this.elapsedSec, seasonId, weatherId);
+    if (flags.animateFoliage || flags.animateBanners || flags.animateWeatherMotion) {
+      this.elapsedSec += envDt * wind.speed;
+    }
+    if (flags.animateWater) {
+      this.waterElapsedSec += envDt * (0.85 + 0.25 * wind.speed);
     }
 
-    // 3. Living world: Ambient wind/seasonal/weather motes around camera focus
-    if (this.reduceAnimations || this.reduceEffects) {
+    // 1. Coherent GPU Foliage, Flower, Crop & Water uniforms
+    TERRAIN_WIND_UNIFORMS.uWindTime.value = this.elapsedSec;
+    TERRAIN_WIND_UNIFORMS.uWaterTime.value = this.waterElapsedSec;
+    TERRAIN_WIND_UNIFORMS.uWindDir.value.set(wind.dirX, wind.dirZ);
+    TERRAIN_WIND_UNIFORMS.uWindAmp.value = flags.animateFoliage ? wind.amplitude : 0;
+    TERRAIN_WIND_UNIFORMS.uWindGust.value = flags.animateFoliage ? wind.gust : 0;
+    TERRAIN_WIND_UNIFORMS.uWeatherStorm.value = wind.stormFactor;
+
+    // 2. Backdrop ocean drift & directional swell heave
+    if (flags.animateWater) {
+      this.waterTexture.offset.x = (this.waterElapsedSec * 0.022 * wind.dirX) % 1;
+      this.waterTexture.offset.y = (this.waterElapsedSec * 0.022 * wind.dirZ) % 1;
+      this.waterMesh.position.y =
+        -0.025 * HEX_WORLD_SCALE + Math.sin(this.waterElapsedSec * 1.15) * 0.014;
+    }
+
+    // Refresh camera-prioritized anchors only when camera focus moved noticeably
+    this.refreshPrioritizedLivingAnchors(false);
+
+    const cx = this.gameState === 'title' ? this.getHomeWorldPos().x : this.camTarget.x;
+    const cz = this.gameState === 'title' ? this.getHomeWorldPos().z : this.camTarget.z;
+    const isRainOrStorm = weatherId === 'rain' || weatherId === 'storm';
+    const isWinter = seasonId === 'winter' || weatherId === 'frost';
+
+    // 3a. Dedicated directional wind-tilted rain streaks (rain & storm)
+    if (!flags.showWeatherParticles || !isRainOrStorm) {
+      if (this.rainMesh.visible) this.rainMesh.visible = false;
+    } else {
+      if (!this.rainMesh.visible) this.rainMesh.visible = true;
+      const rainSpeed = weatherId === 'storm' ? 6.4 : 4.6;
+      const slant = weatherId === 'storm' ? 0.55 : 0.3;
+      _windVecTmp.set(-wind.dirX * slant, 1.0, -wind.dirZ * slant).normalize();
+      _quat.setFromUnitVectors(_yAxis, _windVecTmp);
+      const activeCount =
+        weatherId === 'storm'
+          ? this.rainStreakCount
+          : Math.max(8, Math.round(this.rainStreakCount * 0.68));
+      const rainTime = flags.animateWeatherMotion ? this.elapsedSec : 0.35;
+
+      for (let i = 0; i < this.rainStreakCount; i++) {
+        if (i >= activeCount) {
+          _dummy.position.set(0, -10, 0);
+          _dummy.scale.setScalar(0);
+          _dummy.updateMatrix();
+          this.rainMesh.setMatrixAt(i, _dummy.matrix);
+          continue;
+        }
+        const drop = this.rainDrops[i]!;
+        const cycle = (rainTime * rainSpeed * drop.speedMult * 0.28 + drop.phase) % 1;
+        const dropY = 3.8 * (1 - cycle) + 0.05;
+        const driftAlong = (cycle - 0.5) * slant * 3.8;
+        const wx = cx + drop.ox + wind.dirX * driftAlong;
+        const wz = cz + drop.oz + wind.dirZ * driftAlong;
+        _dummy.position.set(wx, dropY, wz);
+        _dummy.quaternion.copy(_quat);
+        _dummy.scale.set(1, drop.len * (weatherId === 'storm' ? 1.25 : 1.0), 1);
+        _dummy.updateMatrix();
+        this.rainMesh.setMatrixAt(i, _dummy.matrix);
+      }
+      this.rainMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3b. Expanding rain-impact ripples on water & river surfaces
+    if (!flags.showWaterRainRipples || !isRainOrStorm) {
+      if (this.rainRipplesMesh.visible) this.rainRipplesMesh.visible = false;
+    } else {
+      if (!this.rainRipplesMesh.visible) this.rainRipplesMesh.visible = true;
+      const rippleRate = weatherId === 'storm' ? 1.85 : 1.35;
+      const anchors = this.activeWaterRippleAnchors;
+      for (let i = 0; i < this.waterRippleCount; i++) {
+        let rx: number;
+        let ry: number;
+        let rz: number;
+        let rPhase: number;
+        if (i < anchors.length) {
+          const a = anchors[i]!;
+          rPhase = a.phase + i * 0.27;
+          const jitterAngle = i * 2.39996;
+          const jitterRad = 0.18 + ((i * 0.13) % 0.42);
+          rx = a.x + Math.cos(jitterAngle) * jitterRad;
+          ry = a.y;
+          rz = a.z + Math.sin(jitterAngle) * jitterRad;
+        } else {
+          // Outer ocean fallback ripples when zoomed near coast
+          rPhase = (i * 0.31) % 1;
+          rx = cx + Math.sin(i * 7.3) * 10;
+          ry = 0.03;
+          rz = cz + Math.cos(i * 5.9) * 10;
+        }
+        const cycle = (this.waterElapsedSec * rippleRate + rPhase) % 1;
+        const radius = 0.25 + cycle * 1.45;
+        const thicknessScale = Math.sin(cycle * Math.PI);
+        _dummy.position.set(rx, ry, rz);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.set(radius, 1, radius * Math.max(0.05, thicknessScale));
+        _dummy.updateMatrix();
+        this.rainRipplesMesh.setMatrixAt(i, _dummy.matrix);
+      }
+      this.rainRipplesMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3c. Seasonal ambient motes (snow, autumn leaves, fireflies, spring/summer pollen, storm spray)
+    if (!flags.showWeatherParticles) {
       if (this.ambientMotesMesh.visible) this.ambientMotesMesh.visible = false;
     } else {
       if (!this.ambientMotesMesh.visible) this.ambientMotesMesh.visible = true;
-      const isRainOrStorm = weatherId === 'rain' || weatherId === 'storm';
-      const isWinter = seasonId === 'winter' || weatherId === 'frost';
-      const isNight = isNightish;
-
-      if (isRainOrStorm) {
-        this.ambientMotesMat.color.setHex(0xcbe8ff);
-        this.ambientMotesMat.opacity = 0.62;
-      } else if (isWinter) {
+      if (isWinter) {
         this.ambientMotesMat.color.setHex(0xf8fafc);
+        this.ambientMotesMat.opacity = 0.76;
+      } else if (isRainOrStorm) {
+        this.ambientMotesMat.color.setHex(0xdbeafe);
+        this.ambientMotesMat.opacity = weatherId === 'storm' ? 0.36 : 0.18;
+      } else if (isNightish) {
+        this.ambientMotesMat.color.setHex(0xfde047); // Warm night fireflies
         this.ambientMotesMat.opacity = 0.72;
-      } else if (isNight) {
-        this.ambientMotesMat.color.setHex(0xfde047); // Warm fireflies
-        this.ambientMotesMat.opacity = 0.68;
       } else if (seasonId === 'autumn') {
-        this.ambientMotesMat.color.setHex(0xea580c); // Drifting autumn leaves
-        this.ambientMotesMat.opacity = 0.65;
+        this.ambientMotesMat.color.setHex(0xea580c); // Drifting autumn leaves riding wind
+        this.ambientMotesMat.opacity = 0.7;
+      } else if (seasonId === 'spring') {
+        this.ambientMotesMat.color.setHex(0xfbcfe8); // Spring blossom petals
+        this.ambientMotesMat.opacity = 0.62;
       } else {
-        this.ambientMotesMat.color.setHex(0xfef3c7); // Gentle sunlit petals/pollen
-        this.ambientMotesMat.opacity = 0.5;
+        this.ambientMotesMat.color.setHex(0xfef3c7); // Warm summer pollen motes
+        this.ambientMotesMat.opacity = 0.52;
       }
 
-      const cx = this.camTarget.x;
-      const cz = this.camTarget.z;
+      const moteTime = flags.animateWeatherMotion ? this.elapsedSec : 0.4;
+      const activeMotes =
+        isRainOrStorm && weatherId !== 'storm'
+          ? Math.max(4, Math.floor(this.ambientMoteCount * 0.35))
+          : this.ambientMoteCount;
+
       for (let i = 0; i < this.ambientMoteCount; i++) {
+        if (i >= activeMotes) {
+          _dummy.position.set(0, -10, 0);
+          _dummy.scale.setScalar(0);
+          _dummy.updateMatrix();
+          this.ambientMotesMesh.setMatrixAt(i, _dummy.matrix);
+          continue;
+        }
         const m = this.ambientMotes[i]!;
-        if (isRainOrStorm) {
-          const dropY = 3.6 - ((this.elapsedSec * (4.2 * windSpeedMult) + m.phase) % 3.6);
-          const wx = cx + m.ox + Math.sin(m.phase) * 1.2 - dropY * 0.25;
-          const wz = cz + m.oz + Math.cos(m.phase) * 1.2;
-          _dummy.position.set(wx, Math.max(0.1, dropY), wz);
-          _dummy.rotation.set(0, 0, 0.22);
-          _dummy.scale.set(0.28, 2.2, 0.28);
-        } else if (isWinter) {
-          const snowY = 3.2 - ((this.elapsedSec * 0.65 + m.phase) % 3.1);
-          const wx = cx + m.ox + Math.sin(this.elapsedSec * 0.9 + m.phase) * 1.3;
-          const wz = cz + m.oz + Math.cos(this.elapsedSec * 0.7 + m.phase) * 1.3;
-          _dummy.position.set(wx, Math.max(0.12, snowY), wz);
-          _dummy.rotation.set(this.elapsedSec, this.elapsedSec * 0.8, 0);
+        if (isWinter) {
+          const snowY = 3.3 - ((moteTime * 0.62 + m.phase) % 3.15);
+          const travel = (moteTime * 1.35 * m.speed + m.phase * 4.0) % 22;
+          const wrapX = ((m.ox + wind.dirX * travel + 11) % 22 + 22) % 22 - 11;
+          const wrapZ = ((m.oz + wind.dirZ * travel + 11) % 22 + 22) % 22 - 11;
+          const swirlX = Math.sin(moteTime * 1.1 + m.phase) * 0.55;
+          const swirlZ = Math.cos(moteTime * 0.9 + m.phase) * 0.55;
+          _dummy.position.set(cx + wrapX + swirlX, Math.max(0.14, snowY), cz + wrapZ + swirlZ);
+          _dummy.rotation.set(moteTime * 0.9, moteTime * 0.7, 0);
           _dummy.scale.setScalar(m.scale * 0.85);
+        } else if (seasonId === 'autumn' && !isNightish && !isRainOrStorm) {
+          const leafFall = 3.0 - ((moteTime * 0.48 + m.phase) % 2.8);
+          const travel = moteTime * (1.55 * m.speed) + m.phase * 3.0;
+          const wrapX = ((m.ox + wind.dirX * travel + 12) % 24 + 24) % 24 - 12;
+          const wrapZ = ((m.oz + wind.dirZ * travel + 12) % 24 + 24) % 24 - 12;
+          const flutter = Math.sin(moteTime * 2.3 + m.phase) * 0.6;
+          _dummy.position.set(
+            cx + wrapX - wind.dirZ * flutter,
+            Math.max(0.18, leafFall),
+            cz + wrapZ + wind.dirX * flutter
+          );
+          _dummy.rotation.set(moteTime * 1.6, moteTime * 2.1 + m.phase, moteTime * 0.9);
+          _dummy.scale.set(m.scale * 1.05, m.scale * 0.42, m.scale * 0.85);
+        } else if (isNightish && !isRainOrStorm) {
+          const bobX = m.ox + Math.sin(moteTime * 0.55 + m.phase) * 1.8;
+          const bobZ = m.oz + Math.cos(moteTime * 0.48 + m.phase * 1.3) * 1.8;
+          const bobY = 0.55 + (m.oy % 1.4) + Math.sin(moteTime * 1.6 + m.phase) * 0.28;
+          const pulse = flags.animateWeatherMotion
+            ? 0.45 + 0.55 * Math.max(0, Math.sin(moteTime * 3.2 + m.phase))
+            : 0.85;
+          _dummy.position.set(cx + bobX, bobY, cz + bobZ);
+          _dummy.rotation.set(0, moteTime, 0);
+          _dummy.scale.setScalar(m.scale * 0.68 * pulse);
         } else {
-          const driftX = ((this.elapsedSec * m.speed * 1.15 + m.ox + 12) % 24) - 12;
-          const driftZ = m.oz + Math.sin(this.elapsedSec * 0.65 + m.phase) * 1.8;
-          const driftY = m.oy + Math.sin(this.elapsedSec * 1.3 + m.phase) * 0.35;
-          _dummy.position.set(cx + driftX, driftY, cz + driftZ);
-          _dummy.rotation.set(this.elapsedSec * 0.9, this.elapsedSec * 1.2 + m.phase, 0);
-          const pulse = isNight ? 0.55 + 0.45 * Math.sin(this.elapsedSec * 3.4 + m.phase) : 1;
-          _dummy.scale.setScalar(m.scale * 0.72 * pulse);
+          // Spring petals / summer pollen / light storm spray riding coherent wind
+          const travel = moteTime * (1.25 * m.speed) + m.phase * 2.5;
+          const wrapX = ((m.ox + wind.dirX * travel + 12) % 24 + 24) % 24 - 12;
+          const wrapZ = ((m.oz + wind.dirZ * travel + 12) % 24 + 24) % 24 - 12;
+          const bobY = m.oy + Math.sin(moteTime * 1.4 + m.phase) * 0.35;
+          _dummy.position.set(cx + wrapX, bobY, cz + wrapZ);
+          _dummy.rotation.set(moteTime * 1.0, moteTime * 1.3 + m.phase, 0);
+          _dummy.scale.set(m.scale * 0.72, m.scale * 0.48, m.scale * 0.72);
         }
         _dummy.updateMatrix();
         this.ambientMotesMesh.setMatrixAt(i, _dummy.matrix);
@@ -5828,41 +6515,56 @@ export class HexSceneController {
       this.ambientMotesMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 4. Living buildings: Chimney smoke wisps
-    if (this.reduceAnimations || this.reduceEffects || this.smokeAnchors.length === 0) {
+    // 4. Living buildings: Camera-prioritized chimney smoke wisps drifting with wind
+    if (!flags.showSmoke || this.smokeAnchors.length === 0) {
       if (this.smokeMesh.visible) this.smokeMesh.visible = false;
     } else {
       if (!this.smokeMesh.visible) this.smokeMesh.visible = true;
-      for (let i = 0; i < 32; i++) {
-        if (i >= this.smokeAnchors.length) {
+      let anySmokeColor = false;
+      for (let i = 0; i < this.smokeCapacity; i++) {
+        const anchorIdx = i >> 1;
+        const puffIdx = i & 1;
+        if (anchorIdx >= this.smokeAnchors.length) {
           _dummy.position.set(0, -10, 0);
           _dummy.scale.setScalar(0);
           _dummy.updateMatrix();
           this.smokeMesh.setMatrixAt(i, _dummy.matrix);
           continue;
         }
-        const anc = this.smokeAnchors[i]!;
-        const cycle = (this.elapsedSec * (anc.isForge ? 0.48 : 0.34) + anc.phase) % 1;
-        const riseY = anc.y + cycle * 0.58 * HEX_WORLD_SCALE;
-        const driftX = anc.x + Math.sin(cycle * 4.2 + anc.phase) * 0.08 * HEX_WORLD_SCALE + cycle * 0.14 * windSpeedMult;
-        const driftZ = anc.z + Math.cos(cycle * 3.1 + anc.phase) * 0.06 * HEX_WORLD_SCALE;
-        const s = Math.sin(cycle * Math.PI) * (anc.isForge ? 1.15 : 0.85);
+        const anc = this.smokeAnchors[anchorIdx]!;
+        const rate = anc.isForge ? 0.46 : 0.32;
+        const cycle = (this.elapsedSec * rate + anc.phase + puffIdx * 0.5) % 1;
+        const riseY = anc.y + cycle * 0.68 * HEX_WORLD_SCALE;
+        const driftDist = cycle * (0.24 + 0.14 * wind.gust) * HEX_WORLD_SCALE;
+        const swirl = Math.sin(cycle * 5.0 + anc.phase + puffIdx) * 0.055 * HEX_WORLD_SCALE;
+        const driftX = anc.x + wind.dirX * driftDist - wind.dirZ * swirl;
+        const driftZ = anc.z + wind.dirZ * driftDist + wind.dirX * swirl;
+        const sizeCurve = Math.sin(cycle * Math.PI) * (0.65 + cycle * 0.65);
+        const s = sizeCurve * (anc.isForge ? 1.15 : 0.88);
         _dummy.position.set(driftX, riseY, driftZ);
-        _dummy.rotation.set(cycle * 2, anc.phase, 0);
+        _dummy.rotation.set(cycle * 2.2, anc.phase + cycle, 0);
         _dummy.scale.setScalar(Math.max(0.001, s));
         _dummy.updateMatrix();
         this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+        this.smokeMesh.setColorAt(
+          i,
+          _colorTmp.setHex(anc.isForge ? 0x94a3b8 : 0xe2e8f0)
+        );
+        anySmokeColor = true;
       }
       this.smokeMesh.instanceMatrix.needsUpdate = true;
+      if (anySmokeColor && this.smokeMesh.instanceColor) {
+        this.smokeMesh.instanceColor.needsUpdate = true;
+      }
     }
 
-    // 5. Living buildings: Forge embers & Dusk/Night warm window lanterns
-    if (this.reduceEffects || this.forgeAnchors.length === 0) {
+    // 5. Living buildings: Camera-prioritized forge embers & warm dusk/night lanterns
+    if (!flags.showLightOrbs || this.forgeAnchors.length === 0) {
       if (this.forgeLightsMesh.visible) this.forgeLightsMesh.visible = false;
     } else {
       if (!this.forgeLightsMesh.visible) this.forgeLightsMesh.visible = true;
       let anyColorUpdated = false;
-      for (let i = 0; i < 48; i++) {
+      for (let i = 0; i < this.forgeCapacity; i++) {
         if (i >= this.forgeAnchors.length) {
           _dummy.position.set(0, -10, 0);
           _dummy.scale.setScalar(0);
@@ -5878,9 +6580,9 @@ export class HexSceneController {
           this.forgeLightsMesh.setMatrixAt(i, _dummy.matrix);
           continue;
         }
-        const flicker = this.reduceAnimations
-          ? 1.0
-          : 0.78 + 0.28 * Math.sin(this.elapsedSec * (anc.nightOnly ? 2.4 : 6.2) + anc.phase);
+        const flicker = flags.animateLightFlicker
+          ? 0.8 + 0.26 * Math.sin(this.elapsedSec * (anc.nightOnly ? 2.4 : 6.0) + anc.phase)
+          : 1.0;
         const nightScale = anc.nightOnly ? 0.65 + nightFactor * 0.45 : 1.15;
         _dummy.position.set(anc.x, anc.y, anc.z);
         _dummy.rotation.set(0, anc.phase, 0);
@@ -5899,12 +6601,13 @@ export class HexSceneController {
       }
     }
 
-    // 6. Living buildings: Waving banners / pennants
+    // 6. Living buildings & city plazas: Coherent wind-aligned banners & pennants
     if (this.bannerAnchors.length === 0) {
       if (this.bannersMesh.visible) this.bannersMesh.visible = false;
     } else {
       if (!this.bannersMesh.visible) this.bannersMesh.visible = true;
-      for (let i = 0; i < 32; i++) {
+      const windYawBase = Math.atan2(-wind.dirZ, wind.dirX);
+      for (let i = 0; i < this.bannerCapacity; i++) {
         if (i >= this.bannerAnchors.length) {
           _dummy.position.set(0, -10, 0);
           _dummy.scale.setScalar(0);
@@ -5913,12 +6616,12 @@ export class HexSceneController {
           continue;
         }
         const anc = this.bannerAnchors[i]!;
-        const waveYaw = this.reduceAnimations
-          ? 0.25
-          : Math.sin(this.elapsedSec * 3.4 * windSpeedMult + anc.phase) * 0.42;
-        const waveRoll = this.reduceAnimations
-          ? 0
-          : Math.cos(this.elapsedSec * 2.6 * windSpeedMult + anc.phase) * 0.12;
+        const waveYaw = flags.animateBanners
+          ? windYawBase + Math.sin(this.elapsedSec * 3.6 + anc.phase) * (0.24 * wind.gust)
+          : windYawBase;
+        const waveRoll = flags.animateBanners
+          ? Math.cos(this.elapsedSec * 2.8 + anc.phase) * (0.1 * wind.gust)
+          : 0;
         _dummy.position.set(anc.x, anc.y, anc.z);
         _dummy.rotation.set(waveRoll, waveYaw, 0);
         _dummy.scale.setScalar(1);
@@ -5929,6 +6632,16 @@ export class HexSceneController {
       this.bannersMesh.instanceMatrix.needsUpdate = true;
       if (this.bannersMesh.instanceColor) {
         this.bannersMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    for (let i = 0; i < this.cityPennants.length; i++) {
+      const cp = this.cityPennants[i]!;
+      if (flags.animateBanners) {
+        const lean = 0.14 * wind.gust + Math.sin(this.elapsedSec * 3.2 + cp.phase) * 0.08 * wind.gust;
+        cp.mesh.rotation.set(wind.dirZ * lean, 0, -wind.dirX * lean);
+      } else {
+        cp.mesh.rotation.set(0, 0, 0);
       }
     }
 
@@ -5957,7 +6670,7 @@ export class HexSceneController {
     for (let i = this.unitMoveAnims.length - 1; i >= 0; i--) {
       const anim = this.unitMoveAnims[i]!;
       anim.progress += dt * 2.8;
-      if (anim.progress >= 1 || this.reduceAnimations) {
+      if (anim.progress >= 1 || !flags.animateUnitsAndMarkers) {
         anim.group.position.set(anim.toX, anim.baseY, anim.toZ);
         anim.group.userData.isMoving = false;
         this.unitMoveAnims.splice(i, 1);
@@ -5973,7 +6686,7 @@ export class HexSceneController {
       }
     }
 
-    if (!this.reduceAnimations) {
+    if (flags.animateUnitsAndMarkers) {
       for (const child of this.rareMarkersGroup.children) {
         const baseY =
           (child.userData.baseY as number | undefined) ?? TILE_SURFACE_Y + 0.24;
@@ -5989,8 +6702,8 @@ export class HexSceneController {
         const phase = (unitGroup.userData.phase as number | undefined) ?? 0;
         const isShip = unitGroup.userData.unitType === 'warship';
         if (isShip) {
-          unitGroup.position.y = baseY + Math.sin(this.elapsedSec * 2.1 + phase) * 0.025;
-          unitGroup.rotation.z = Math.sin(this.elapsedSec * 1.7 + phase) * 0.06;
+          unitGroup.position.y = baseY + Math.sin(this.waterElapsedSec * 2.1 + phase) * 0.025;
+          unitGroup.rotation.z = Math.sin(this.waterElapsedSec * 1.7 + phase) * 0.06;
         } else if (unitGroup.userData.readyBob) {
           unitGroup.position.y = baseY + Math.sin(this.elapsedSec * 3.1 + phase) * 0.026;
           unitGroup.rotation.y = Math.sin(this.elapsedSec * 1.1 + phase) * 0.12;
@@ -6006,7 +6719,7 @@ export class HexSceneController {
     for (let i = this.conquestWaves.length - 1; i >= 0; i--) {
       const wave = this.conquestWaves[i];
       wave.progress += dt * 2.2;
-      if (wave.progress >= 1 || this.reduceEffects) {
+      if (wave.progress >= 1 || !flags.showBurstEffects) {
         this.scene.remove(wave.mesh);
         wave.material.dispose();
         this.conquestWaves.splice(i, 1);
@@ -6048,7 +6761,7 @@ export class HexSceneController {
       if (!p.active) continue;
       anyParticleUpdated = true;
       p.age += dt;
-      if (p.age >= p.life) {
+      if (p.age >= p.life || !flags.showBurstEffects) {
         p.active = false;
         this.activeParticleCount = Math.max(0, this.activeParticleCount - 1);
         _dummy.position.set(0, -10, 0);
@@ -6074,6 +6787,7 @@ export class HexSceneController {
   }
 
   private afterDraw(cb: () => void) {
+    const restDelayMs = this.isSceneActive() ? 55 : 85;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (gl && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -6090,12 +6804,12 @@ export class HexSceneController {
           this.frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 80);
+          this.frameId = window.setTimeout(cb, restDelayMs);
         }
       };
       this.frameId = window.setTimeout(poll, 5);
     } else {
-      this.frameId = window.setTimeout(cb, 80);
+      this.frameId = window.setTimeout(cb, restDelayMs);
     }
   }
 
@@ -6113,7 +6827,14 @@ export class HexSceneController {
   private scheduleNextFrame() {
     if (this.disposed) return;
     if (this.isSoftwareGl) {
-      if (this.hasRenderedInitialFrame && !this.isSceneActive() && !this.pendingSoftwareRender) {
+      const shouldRun = computeShouldAnimateAtRest({
+        isHidden: document.hidden,
+        gameState: this.gameState,
+        reduceAnimations: this.reduceAnimations,
+        reduceEffects: this.reduceEffects,
+        isSceneActive: this.isSceneActive(),
+      });
+      if (this.hasRenderedInitialFrame && !shouldRun && !this.pendingSoftwareRender) {
         this.isIdleSleeping = true;
         return;
       }
@@ -6150,10 +6871,18 @@ export class HexSceneController {
       return;
     }
 
+    const shouldRun = computeShouldAnimateAtRest({
+      isHidden: false,
+      gameState: this.gameState,
+      reduceAnimations: this.reduceAnimations,
+      reduceEffects: this.reduceEffects,
+      isSceneActive: this.isSceneActive(),
+    });
+
     if (
       this.isSoftwareGl &&
       this.hasRenderedInitialFrame &&
-      !this.isSceneActive() &&
+      !shouldRun &&
       !this.pendingSoftwareRender
     ) {
       this.isIdleSleeping = true;
@@ -6184,10 +6913,15 @@ export class HexSceneController {
     const atmosDt = this.isSoftwareGl
       ? Math.min(Math.max(rawDt, 0.001), 0.25)
       : dt;
+    const envDt = computeEnvDeltaSec(
+      rawDt,
+      this.isSoftwareGl,
+      this.quality.idleFrameIntervalMs
+    );
 
     this.updateCameraTransform(camDt);
     if (this.gameState !== 'paused') {
-      this.updateEffects(dt, atmosDt);
+      this.updateEffects(dt, atmosDt, envDt);
     }
     this.renderer.render(this.scene, this.camera);
     this.hasRenderedInitialFrame = true;
@@ -6291,6 +7025,8 @@ export class HexSceneController {
     this.farmCropHeadsMesh.dispose();
     this.winterIceMesh.dispose();
     this.ambientMotesMesh.dispose();
+    this.rainMesh.dispose();
+    this.rainRipplesMesh.dispose();
     this.smokeMesh.dispose();
     this.forgeLightsMesh.dispose();
     this.bannersMesh.dispose();
@@ -6300,9 +7036,17 @@ export class HexSceneController {
     this.conquestWaves = [];
     this.unitMoveAnims = [];
     this.unitLastWorldPos.clear();
+    this.allSmokeAnchors = [];
     this.smokeAnchors = [];
+    this.allForgeAnchors = [];
     this.forgeAnchors = [];
+    this.allBannerAnchors = [];
     this.bannerAnchors = [];
+    this.allWaterRippleAnchors = [];
+    this.activeWaterRippleAnchors = [];
+    this.waterTileMetadata.clear();
+    this.cityPennants = [];
+    this.rainDrops = [];
     this.terrainInstanceEntries = [];
     this.seasonalTerrainMats.clear();
     this.upgradeGeoCache.clear();
